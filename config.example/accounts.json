@@ -1,0 +1,41 @@
+{
+  "_help": "EXAMPLE, made up: replace every entry with your own accounts. One entry for each account you want in the dashboard. 'id' is a short name you choose; the other files in this folder refer to an account by its id, so don't change it later. An id that starts with wf-, capone-, bofa-, pnc-, apple-, amazon- or fidelity gets an 'Open <bank>' button on its to-do items; any other id works too, without that button. 'name' is the full name shown in lists: end it with the last four digits and the dashboard can say 'Checking (Wells Fargo ...1111)'. 'institution' is the bank's name. 'type' is bank, credit or brokerage. 'folder' is the folder inside inbox/ where this account's CSV exports go. 'last4' lists the last four digits your bank shows for the account: bank sync uses them to suggest which account is which, and they tell a move between your own accounts apart from money leaving. 'nickname' is optional: a short everyday name used in sentences.",
+  "accounts": [
+    {
+      "folder": "Checking",
+      "id": "wf-checking",
+      "name": "Example Checking 1111",
+      "institution": "Wells Fargo",
+      "type": "bank",
+      "nickname": "checking",
+      "last4": ["1111"]
+    },
+    {
+      "folder": "Savings",
+      "id": "wf-savings",
+      "name": "Example Savings 2222",
+      "institution": "Wells Fargo",
+      "type": "bank",
+      "nickname": "savings",
+      "last4": ["2222"]
+    },
+    {
+      "folder": "Credit card",
+      "id": "capone-card",
+      "name": "Example Rewards Card 3333",
+      "institution": "Capital One",
+      "type": "credit",
+      "nickname": "rewards card",
+      "last4": ["3333"]
+    },
+    {
+      "folder": "Brokerage",
+      "id": "fidelity-brokerage",
+      "name": "Example Brokerage 4444",
+      "institution": "Fidelity",
+      "type": "brokerage",
+      "nickname": "brokerage",
+      "last4": ["4444"]
+    }
+  ]
+}

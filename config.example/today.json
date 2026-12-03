@@ -1,0 +1,11 @@
+{
+  "_help": "Optional. Your own wording, date and button for an item on the Today list, keyed by the item's id. To see the ids, open http://127.0.0.1:8765/api/data while the dashboard is running and look at 'id' under health, actions (for example cancel:netflix, autopay:capone-card or calls:rates). You can set 'title', 'why', 'detail', 'due' (YYYY-MM-DD), 'group' (now, interest or spending), 'level' (critical, serious or warning), 'done_label' (the text on the Done button) and 'link' (a 'label' and a 'url' that starts with https://, tel:, # or /reports/). '{name}' in a text becomes your first name, and is left out cleanly if profile.json has none. A change applies only while the dashboard itself has that item, so the item still goes away when it is done. Keys that start with '_' are notes to yourself. The example below is made up and matches nothing: delete it or leave it.",
+  "items": {
+    "cancel:example-gym": {
+      "_why_this": "This gym only cancels by phone, so the button dials the number instead of opening a cancel page.",
+      "title": "{name}, call Example Gym to cancel",
+      "link": {"label": "Call", "url": "tel:+18005550100"},
+      "done_label": "I called"
+    }
+  }
+}

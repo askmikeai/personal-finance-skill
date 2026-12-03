@@ -1,0 +1,7 @@
+{
+  "_help": "EXAMPLES, made up: delete them and add your own, or use an empty list (\"rules\": []). Your own matching rules, checked before the built-in ones. 'match' is text to look for in the bank's description of a transaction (capital letters don't matter; it may be a regular expression). 'name' is the name to show for it. 'category' must be one of the dashboard's categories, for example Rent, Utilities, Electricity, Insurance, Income or Transfer (the Spending page lists them all). Optional: 'account', an account id, to apply the rule to that one account. Run python3 fin.py import after editing this file; rules apply to old transactions too. One name is special: transfers named 'To your Cash App' are added up under 'Money moved to Cash App' on the Money health page.",
+  "rules": [
+    {"match": "ZELLE TO JORDAN LEE", "name": "Rent (landlord)", "category": "Rent"},
+    {"match": "CASH APP\\*ALEX DOE", "name": "To your Cash App", "category": "Transfer"}
+  ]
+}

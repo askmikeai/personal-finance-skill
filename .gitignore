@@ -1,0 +1,16 @@
+# Your own financial data. None of this belongs in git, ever.
+data/
+config/
+inbox/
+statements/
+reports/
+demo/
+*.db
+*.csv
+dashboard/icons/
+
+# Files your computer and your tools make
+__pycache__/
+*.pyc
+.DS_Store
+.claude/

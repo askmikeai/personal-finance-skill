@@ -1,0 +1,7 @@
+{
+  "_help": "Optional. EXAMPLE, made up: replace it, or use an empty list (\"amazon\": []). Subscriptions that bill through your Amazon account, copied by hand from Amazon's 'Memberships & Subscriptions' page, because they don't show up by name on a card statement. Each one gets a 'renews soon, keep it?' to-do in the three weeks before 'renews' (YYYY-MM-DD) and a line in the cancel guide. 'price' is in dollars. 'cadence' is a word such as monthly or yearly. 'as_of' is the day you copied them.",
+  "as_of": "2026-01-15",
+  "amazon": [
+    {"name": "Example Channel", "price": 5.99, "cadence": "monthly", "renews": "2026-02-01"}
+  ]
+}

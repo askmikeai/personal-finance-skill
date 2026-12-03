@@ -1,0 +1,319 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Finances</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <div class="viz-root">
+    <header class="top">
+      <div class="brand">
+        <h1>Finances</h1>
+        <p class="muted small" id="subtitle">Loading…</p>
+      </div>
+      <nav class="tabs" id="tabs" role="tablist" aria-label="Sections">
+        <button type="button" role="tab" data-tab="today">Today</button>
+        <button type="button" role="tab" data-tab="calendar">Calendar</button>
+        <button type="button" role="tab" data-tab="budget">Budget</button>
+        <button type="button" role="tab" data-tab="health">Money health</button>
+        <button type="button" role="tab" data-tab="subs">Subscriptions</button>
+        <button type="button" role="tab" data-tab="spending">Spending</button>
+      </nav>
+      <button type="button" class="btn settings-btn" id="settings-btn" aria-pressed="false"><span aria-hidden="true">&#9881;</span> Settings</button>
+      <p class="demo-banner" id="demo-banner" hidden>Demo data: made-up accounts, not yours</p>
+    </header>
+
+    <main id="app" aria-busy="true">
+      <!-- TODAY -->
+      <section class="today" id="today-section" data-tab="today">
+        <h2 class="greet" id="greet"></h2>
+        <p class="greet-sub" id="greet-sub"></p>
+        <p class="bank-alert" id="bank-alert" hidden></p>
+        <div class="card avail-card" id="avail-card" hidden>
+          <div class="section-head">
+            <div><h2>Available to spend</h2><p class="muted" id="avail-sub"></p></div>
+            <a class="btn" href="#budget">Open budget →</a>
+          </div>
+          <div class="avail-main" id="avail-main"></div>
+          <div class="avail-next" id="avail-next"></div>
+        </div>
+        <div class="card habit-card" id="habit-card" hidden>
+          <div class="section-head">
+            <div><h2>Everyday spending</h2><p class="muted" id="habit-sub"></p></div>
+          </div>
+          <div class="habit-main" id="habit-main"></div>
+          <div class="chart habit-chart" id="habit-chart"></div>
+          <p class="muted small" id="habit-foot"></p>
+        </div>
+        <div class="card accounts-card" id="accounts-card" hidden>
+          <div class="section-head">
+            <div><h2>Your bank accounts</h2><p class="muted" id="accts-sub"></p></div>
+            <div class="chips" id="accts-range" role="group" aria-label="How far ahead to show"></div>
+          </div>
+          <div class="accts" id="accts"></div>
+          <p class="muted small accts-source" id="accts-source"></p>
+        </div>
+        <h2 class="todo-title" id="todo-title">To do</h2>
+        <div class="actions" id="actions"></div>
+        <p class="muted small actions-foot" id="actions-foot"></p>
+        <details class="hidden-acts" id="actions-hidden" hidden></details>
+      </section>
+
+      <!-- NEXT 7 DAYS -->
+      <section class="card" id="agenda-section" data-tab="calendar">
+        <div class="section-head">
+          <div><h2>Next 7 days</h2><p class="muted">Expected income and recurring charges.</p></div>
+        </div>
+        <ul class="agenda" id="agenda"></ul>
+      </section>
+
+      <!-- PROJECTED BALANCE -->
+      <section class="card" id="projection-section" data-tab="calendar" hidden>
+        <figure class="chart-card" id="proj-card">
+          <figcaption>
+            <div><h2>Projected bank balance</h2><p class="muted" id="proj-sub"></p></div>
+            <button class="ghost table-toggle" data-target="proj" type="button">Table</button>
+          </figcaption>
+          <div class="chips" id="proj-accounts" role="group" aria-label="Which account"></div>
+          <p class="proj-take" id="proj-take"></p>
+          <div class="chart" id="proj-chart"></div>
+          <div class="table-view" id="proj-table" hidden></div>
+          <div class="proj-legend" id="proj-legend"></div>
+          <p class="muted small fineprint" id="proj-note"></p>
+        </figure>
+      </section>
+
+      <!-- CALENDAR -->
+      <section class="card" id="calendar-section" data-tab="calendar">
+        <div class="cal-head">
+          <div class="cal-nav">
+            <button type="button" class="ghost" id="cal-prev" aria-label="Previous month">‹</button>
+            <h2 id="cal-title"></h2>
+            <button type="button" class="ghost" id="cal-next" aria-label="Next month">›</button>
+          </div>
+          <div class="cal-sum" id="cal-sum"></div>
+        </div>
+        <div class="cal-legend" id="cal-legend"></div>
+        <div class="calendar" id="calendar-chart"></div>
+        <div class="day-panel" id="day-panel" hidden></div>
+        <p class="muted small fineprint">Click a day to see every item and what it leaves in the account. Recurring charges are predicted from your history, so amounts that vary show a typical amount. The figure at the bottom of each day is the projected end-of-day balance for the account picked above.</p>
+      </section>
+
+      <!-- BUDGET -->
+      <section class="card" id="spend-section" data-tab="budget">
+        <div class="section-head">
+          <div><h2>Available to spend</h2><p class="muted" id="spend-sub"></p></div>
+        </div>
+        <div class="periods" id="periods"></div>
+        <div class="limit-tool" id="limit-tool"></div>
+      </section>
+      <section class="card" id="budget-section" data-tab="budget">
+        <div class="section-head">
+          <div><h2>Monthly budget</h2><p class="muted" id="budget-sub"></p></div>
+        </div>
+        <div class="budget-eq" id="budget-eq"></div>
+        <p class="muted small" id="budget-note"></p>
+        <div class="table-wrap"><table class="data budget-table" id="budget-table"></table></div>
+        <div class="budget-foot" id="budget-foot"></div>
+      </section>
+
+      <section class="card" id="quadrant-section" data-tab="budget">
+        <div class="section-head">
+          <div><h2>Where your income comes from</h2><p class="muted" id="quad-sub"></p></div>
+        </div>
+        <div class="quad-grid" id="quad-grid"></div>
+        <p class="quad-sides" id="quad-sides"></p>
+        <div class="table-wrap"><table class="data quad-table" id="quad-table"></table></div>
+        <div id="quad-more"></div>
+      </section>
+
+      <!-- MONEY HEALTH -->
+      <section class="card hero" id="hero-section" data-tab="health">
+        <div class="hero-row">
+          <div class="hero-main">
+            <p class="eyebrow">How much you're drowning by</p>
+            <h2 class="health-level" id="health-level"></h2>
+            <p class="hero-figure" id="hero-figure"></p>
+            <p class="hero-sub" id="hero-sub"></p>
+          </div>
+          <div class="paydays" id="paydays"></div>
+        </div>
+        <div class="hero-tiles" id="hero-tiles"></div>
+        <figure class="chart-card" id="net-card">
+          <figcaption>
+            <div><h3>Earned minus spent, each month</h3><p class="muted">Above the line you kept money. Below it you spent more than came in.</p></div>
+            <button class="ghost table-toggle" data-target="net" type="button">Table</button>
+          </figcaption>
+          <div class="chart" id="net-chart"></div>
+          <div class="table-view" id="net-table" hidden></div>
+        </figure>
+      </section>
+
+      <!-- 3. Cards and debt -->
+      <section class="card" id="cards-section" data-tab="health" hidden>
+        <div class="section-head">
+          <div>
+            <h2>Cards and debt</h2>
+            <p class="muted" id="cards-note"></p>
+          </div>
+        </div>
+        <div class="table-wrap"><table class="data" id="cards-table"></table></div>
+        <div class="chart-grid inner">
+          <figure class="chart-card" id="cardint-card">
+            <figcaption>
+              <div><h3>Interest each month, by card</h3><p class="muted">Average of the last 3 months.</p></div>
+              <button class="ghost table-toggle" data-target="cardint" type="button">Table</button>
+            </figcaption>
+            <div class="bars" id="cardint-chart"></div>
+            <div class="table-view" id="cardint-table" hidden></div>
+          </figure>
+          <figure class="chart-card" id="feesmonth-card">
+            <figcaption>
+              <div><h3>Interest and fees by month</h3><p class="muted">All cards and bank accounts.</p></div>
+              <button class="ghost table-toggle" data-target="feesmonth" type="button">Table</button>
+            </figcaption>
+            <div class="chart" id="feesmonth-chart"></div>
+            <div class="table-view" id="feesmonth-table" hidden></div>
+          </figure>
+        </div>
+        <div class="whatif" id="whatif">
+          <h3>What if you consolidated?</h3>
+          <p class="muted small">Math only, not advice. Presets are 2026 average loan rates by credit tier (Credible) and a typical nonprofit debt-plan rate; a real offer depends on your credit.</p>
+          <div class="chips" id="whatif-presets"></div>
+          <div class="whatif-inputs">
+            <label>Amount ($) <input type="number" id="wi-amount" min="0" step="100"></label>
+            <label>Rate (%) <input type="number" id="wi-apr" min="0" max="40" step="0.01"></label>
+            <label>Months <select id="wi-months"><option>24</option><option selected>36</option><option>48</option><option>60</option></select></label>
+          </div>
+          <div class="whatif-out" id="whatif-out"></div>
+        </div>
+      </section>
+
+      <!-- 4. Why -->
+      <section class="card" id="health-section" data-tab="health" hidden>
+        <div class="section-head">
+          <div>
+            <h2 id="checks-title">Why it says this</h2>
+            <p class="muted" id="health-counts"></p>
+          </div>
+        </div>
+        <div class="checks" id="health-checks"></div>
+        <p class="muted small fineprint">Thresholds are common rules of thumb, shown so you can see why something is flagged. They are not financial advice.</p>
+      </section>
+
+      <!-- 5. Waste -->
+      <section class="card" id="subs-story" data-tab="subs">
+        <div class="section-head">
+          <div><h2>Subscriptions and bills</h2><p class="subs-sub" id="subs-sub"></p></div>
+          <div class="chips" id="subs-view" role="group" aria-label="Show as cards or a table"></div>
+        </div>
+        <div class="subs-stats" id="subs-stats"></div>
+      </section>
+      <section id="subs-groups" data-tab="subs"></section>
+
+      <section class="card" id="waste-section" data-tab="health">
+        <div class="section-head">
+          <div>
+            <h2>Wasteful spending</h2>
+            <p class="muted">Interest, fees, overlapping services and habits that add up. Nothing is cancelled for you.</p>
+          </div>
+        </div>
+        <div class="waste-grid" id="waste"></div>
+      </section>
+
+      <!-- SETTINGS -->
+      <section class="card" id="settings-bank" data-tab="settings">
+        <div class="section-head">
+          <div><h2>Bank connection</h2><p class="muted">How your balances and transactions get here.</p></div>
+        </div>
+        <div class="bank-card" id="bank-card" hidden></div>
+      </section>
+      <section class="card" id="settings-balances" data-tab="settings">
+        <div class="section-head">
+          <div><h2>Balances</h2><p class="muted" id="balances-sub"></p></div>
+        </div>
+        <div id="balances"></div>
+      </section>
+      <section class="card" id="settings-data" data-tab="settings">
+        <div class="section-head">
+          <div><h2>Your data</h2><p class="muted">Everything stays in this folder on your computer.</p></div>
+        </div>
+        <ul class="plain-list" id="settings-data-list"></ul>
+      </section>
+
+      <!-- 7. Spending detail -->
+      <section id="spending-section" data-tab="spending">
+        <div class="filters" role="group" aria-label="Spending filters">
+          <span class="filters-label">Spending</span>
+          <div class="chips" id="range-chips"></div>
+          <label class="select-label">Account
+            <select id="account-filter"></select>
+          </label>
+        </div>
+
+        <div class="chart-grid">
+          <figure class="card chart-card wide" id="monthly-card">
+            <figcaption>
+              <div><h3>Spending by month</h3><p class="muted">Card payments, transfers and investing are left out.</p></div>
+              <button class="ghost table-toggle" data-target="monthly" type="button">Table</button>
+            </figcaption>
+            <div class="chart" id="monthly-chart"></div>
+            <div class="table-view" id="monthly-table" hidden></div>
+          </figure>
+          <figure class="card chart-card" id="category-card">
+            <figcaption>
+              <div><h3>By category</h3><p class="muted" id="category-note"></p></div>
+              <button class="ghost table-toggle" data-target="category" type="button">Table</button>
+            </figcaption>
+            <div class="bars" id="category-chart"></div>
+            <div class="table-view" id="category-table" hidden></div>
+          </figure>
+          <figure class="card chart-card" id="merchant-card">
+            <figcaption>
+              <div><h3>Top merchants</h3><p class="muted">Where the most money went.</p></div>
+              <button class="ghost table-toggle" data-target="merchant" type="button">Table</button>
+            </figcaption>
+            <div class="bars" id="merchant-chart"></div>
+            <div class="table-view" id="merchant-table" hidden></div>
+          </figure>
+          <figure class="card chart-card wide" id="account-card">
+            <figcaption>
+              <div><h3>By card and account</h3><p class="muted">Spending charged to each one.</p></div>
+              <button class="ghost table-toggle" data-target="account" type="button">Table</button>
+            </figcaption>
+            <div class="bars" id="account-chart"></div>
+            <div class="table-view" id="account-table" hidden></div>
+          </figure>
+        </div>
+
+        <section class="card" id="transactions-section">
+          <div class="section-head">
+            <div>
+              <h2>Transactions</h2>
+              <p class="muted">Change a category and every charge from that merchant follows.</p>
+            </div>
+            <div class="tx-controls">
+              <input type="search" id="tx-search" placeholder="Search merchant or description" aria-label="Search transactions">
+              <select id="tx-category" aria-label="Category"></select>
+            </div>
+          </div>
+          <div class="table-wrap"><table class="data" id="tx-table"></table></div>
+          <p class="more"><button class="ghost" id="tx-more" type="button" hidden>Show more</button></p>
+        </section>
+      </section>
+
+      <!-- FIRST RUN: shown until there are transactions. app.js (renderEmpty) fills it in. -->
+      <section class="card empty" id="empty" hidden>
+        <h2>No transactions yet</h2>
+        <p>Connect your banks under Settings, or put CSV exports in the matching folders inside <code>inbox/</code>, run <code>python3 fin.py import</code> and reload this page.</p>
+      </section>
+    </main>
+    <div class="tooltip" id="tooltip" role="status" hidden></div>
+    <footer class="muted">Runs on this computer. The only outside connection is SimpleFIN bank sync, once you turn it on.</footer>
+  </div>
+  <script src="/charts.js"></script>
+  <script src="/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,10 @@
+{
+  "_help": "EXAMPLE, made up: replace the numbers with your own. What is in each account, in dollars, keyed by the account's id in accounts.json. For a bank account use the available balance from your bank's website; an investment account is shown beside the bank accounts and counted in no total. 'as_of' is the day the numbers are from (YYYY-MM-DD). You can also change bank balances on the dashboard's Settings page. Once bank sync is connected, every sync rewrites this file and adds 'as_of_time', 'posted', 'pending' and 'invested' by itself. Optional, typed by hand: \"retirement\": {\"401k\": 25000.00} adds a 'look up your 401(k) loan terms' step to the list of ways to lower interest.",
+  "as_of": "2026-01-15",
+  "source": "you",
+  "accounts": {
+    "wf-checking": 1250.00,
+    "wf-savings": 300.00,
+    "fidelity-brokerage": 5000.00
+  }
+}

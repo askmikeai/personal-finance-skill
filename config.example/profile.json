@@ -1,0 +1,6 @@
+{
+  "_help": "EXAMPLE, made up. Every line here is optional. 'first_name': to-do items and the greeting use it ('Alex, pay $40 more ...', 'Good morning, Alex.'); remove the line and they simply start with a capital letter ('Pay $40 more ...', 'Good morning.'). 'annual_gross_income': your yearly pay before taxes, in dollars, used for the 'card debt vs yearly pay' check. 'never_import_last4': the last four digits of any account that bank sync must always skip, for example an account you can see at your bank that is not yours to track. Optional: \"debt_plan\": \"nonprofit_dmp\" once you have chosen a nonprofit debt management plan; the call to a credit counselor then moves up to the urgent list.",
+  "first_name": "Alex",
+  "annual_gross_income": 60000,
+  "never_import_last4": []
+}

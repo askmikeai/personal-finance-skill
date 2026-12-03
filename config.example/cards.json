@@ -1,0 +1,19 @@
+{
+  "_help": "EXAMPLE, made up: replace it with your own cards, or use an empty list (\"cards\": []) if you have none. One entry for each credit card, copied from the card's website or statement. Bank sync updates 'balance' and 'as_of' by itself; it cannot see rates, limits, due dates, minimums or autopay, so those stay as you typed them. 'account_id' is the card's id in accounts.json. 'name' is how the card is shown; end it with ...1234 (the last four digits). 'purchase_apr' is the interest rate in percent; use null if you don't know it and it is estimated from the interest charged. 'credit_line', 'balance' and 'minimum_due' are in dollars. 'due_date' and 'autopay_date' are dates (YYYY-MM-DD); autopay is assumed to repeat every month from 'autopay_date'. 'autopay_amount' is what autopay sends each month, in dollars; use null when no autopay is set up. 'pay_from' is the id of the bank account autopay comes out of. Optional: 'past_due': true for a card that is past due, 'business': true for a business card, and 'autopay_note', a sentence shown with the 'turn on autopay' to-do.",
+  "cards": [
+    {
+      "account_id": "capone-card",
+      "name": "Example Rewards Card ...3333",
+      "business": false,
+      "as_of": "2026-01-15",
+      "purchase_apr": 24.99,
+      "credit_line": 5000.00,
+      "balance": 1500.00,
+      "due_date": "2026-02-10",
+      "minimum_due": 45.00,
+      "autopay_amount": 100.00,
+      "autopay_date": "2026-02-10",
+      "pay_from": "wf-checking"
+    }
+  ]
+}
