@@ -24,6 +24,7 @@ ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 
 from finlib import brief, cancel_guide, counseling, db, demo as demo_data, health, importer, report, server, simplefin  # noqa: E402
+from finlib.config import ConfigError  # noqa: E402
 
 NO_DATA = ("No transactions yet, so there is nothing to report. To bring your bank data in:\n"
            "  - connect your banks: python3 fin.py connect (or the Settings page of the dashboard: python3 fin.py serve), then python3 fin.py sync\n"
@@ -209,4 +210,7 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except ConfigError as exc:
+        sys.exit(f"WARNING: Configuration error: {exc}. No reliable money assessment is available.")

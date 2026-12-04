@@ -9,6 +9,8 @@ from __future__ import annotations
 import re
 from datetime import date, datetime, timedelta
 
+from .config import balance_warnings
+
 STALE_HOURS = 36      # banks report about once a day; older than this and the balances may be off
 NEW_LIMIT = 25        # most new transactions to list
 SOON_DAYS = 7
@@ -73,16 +75,33 @@ def render(data: dict, sync: dict, new: list[dict], seen_at: str | None, today: 
         return f"{name} ({a.get('institution', '')} ...{last4.group(0)})" if full and last4 else name
 
     out: list[str] = [f"MONEY CHECK for {today:%A}, {today:%b} {today.day}, {today.year}", ""]
+    shown_warnings = set()
+
+    def append_warnings(warnings):
+        for warning in warnings:
+            if warning not in shown_warnings:
+                out.append(f"WARNING: {warning}")
+                shown_warnings.add(warning)
+
+    quality = h.get("data_quality") or {}
+    append_warnings([*(quality.get("warnings") or []), *(h.get("warnings") or []),
+                     *((h.get("projection") or {}).get("warnings") or [])])
 
     # ---- how fresh the numbers are
     bal = h["balances"]
-    if bal.get("as_of_time"):
-        hours = (now - datetime.fromisoformat(bal["as_of_time"])).total_seconds() / 3600
-        age = f"about {round(hours)} hours old" if hours < 48 else f"about {round(hours / 24)} days old"
+    stamp = bal.get("as_of_time") or bal.get("as_of")
+    if stamp:
         src = "your banks, through SimpleFIN" if bal.get("source") == "SimpleFIN" else "numbers typed in by hand"
-        out.append(f"Bank balances are from {when(bal['as_of_time'])} ({src}), {age}.")
-        if hours > STALE_HOURS:
+        out.append(f"Oldest bank balance is from {when(stamp)} ({src}); individual accounts may have different dates.")
+        observed = datetime.fromisoformat(stamp)
+        current = now.astimezone(observed.tzinfo) if observed.tzinfo else now.replace(tzinfo=None)
+        if (current - observed).total_seconds() / 3600 > STALE_HOURS:
             out.append("WARNING: that is older than a day and a half. Say so before anything else: balances may have moved.")
+    warnings = list((h.get("data_quality") or {}).get("warnings", []))
+    warnings += balance_warnings(bal, h.get("tracked_accounts", data["accounts"]), now)
+    append_warnings(warnings)
+    if shown_warnings:
+        out.append("Assessment incomplete: do not conclude that nothing needs attention from these estimates.")
     if not sync.get("connected"):
         out.append("Bank sync is not connected, so nothing updates by itself.")
     else:
