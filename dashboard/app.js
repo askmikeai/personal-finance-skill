@@ -334,14 +334,23 @@
   // One line on Today when the bank connection needs you; the details and the fix are in Settings.
   function renderBankAlert() {
     const c = state.data.connection, bal = state.data.health.balances, box = $("bank-alert");
-    const hours = bal.as_of_time ? (Date.now() - new Date(bal.as_of_time).getTime()) / 36e5 : 0;
+    const asOf = bal.as_of_time || (bal.as_of ? bal.as_of + "T00:00:00" : null);
+    const hours = asOf ? (Date.now() - new Date(asOf).getTime()) / 36e5 : null;
+    const quality = state.data.health.data_quality;
     const problem = !c || !c.available ? "" : !c.connected ? "Your banks aren't connected, so balances only change when you type them in."
       : c.needs_matching ? `${plural(c.needs_matching, "bank account")} from SimpleFIN ${c.needs_matching === 1 ? "needs" : "need"} matching.`
       : c.messages.length ? `SimpleFIN says: ${c.messages[0].msg}`
-      : hours > 36 ? `Your bank balances are ${Math.round(hours / 24)} days old.` : "";
-    box.hidden = !problem;
-    if (problem) box.replaceChildren(statusBadge("warning", "Bank connection"), el("span", { text: " " + problem + " " }),
+      : "";
+    const warnings = [...(quality && quality.warnings || state.data.health.warnings || []),
+      ...(!quality && state.data.health.projection && state.data.health.projection.warnings || [])];
+    if (quality && quality.status === "unknown" && !warnings.length) warnings.push("Some financial data is missing or out of date.");
+    if (hours != null && hours > 36) warnings.push(`Your bank balances are ${Math.round(hours / 24)} days old.`);
+    const messages = [...new Set([problem, ...warnings].filter(Boolean))];
+    box.hidden = !messages.length;
+    if (messages.length) box.replaceChildren(statusBadge("warning", "Check your data"), el("span", { text: " " + messages.join(" ") + " " }),
       el("button", { class: "linklike", text: "Open Settings", attrs: { type: "button" }, on: { click: () => setTab("settings") } }));
+    if ((quality && quality.status === "unknown") || (!quality && warnings.length))
+      $("greet-sub").textContent = "Check your financial data before relying on today's figures.";
   }
 
   function renderSettings() {
