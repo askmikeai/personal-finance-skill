@@ -166,6 +166,11 @@ def make_handler(db_path: Path, rules_path: Path, static_dir: Path, demo: bool, 
                     current["as_of"] = date.today().isoformat()
                     current["as_of_time"] = db.now_iso()
                     current["source"] = "you"
+                    origins = current.setdefault("source_by_account", {})
+                    confirmations = current.setdefault("remap_warnings", {})
+                    for account_id in incoming:
+                        origins[account_id] = {"source": "you"}
+                        confirmations.pop(account_id, None)
                     for stale in ("note", "posted", "pending", "invested"):   # the bank's own details belong to its own numbers
                         current.pop(stale, None)
                     tmp = bal_path.with_name("balances.json.tmp")
