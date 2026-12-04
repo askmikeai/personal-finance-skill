@@ -46,13 +46,28 @@
     $("app").setAttribute("aria-busy", "true");
     try {
       const res = await fetch("/api/data", { cache: "no-store" });
-      state.data = await res.json();
+      const data = await res.json();
+      if (!res.ok || data.error) throw new Error(data.error || "The dashboard could not load its data.");
+      state.data = data;
+      $("app").hidden = false;
       render();
+      $("load-error").hidden = true;
       maybeAutoSync();
+      return true;
     } catch (e) {
-      $("subtitle").textContent = "Could not load data. Is the server still running? (python3 fin.py serve)";
+      state.data = null;
+      state.hasData = false;
+      $("app").hidden = true;  // a previous reassuring verdict is unsafe after a failed reload
+      $("subtitle").textContent = "Dashboard unavailable";
+      const box = $("load-error");
+      box.hidden = false;
+      box.replaceChildren(el("h2", { text: "Could not load your data" }),
+        el("p", { text: e.message || "Check that the dashboard server is still running." }),
+        el("button", { class: "btn", text: "Try again", attrs: { type: "button" }, on: { click: load } }));
+      return false;
+    } finally {
+      $("app").setAttribute("aria-busy", "false");
     }
-    $("app").setAttribute("aria-busy", "false");
   }
 
   async function post(path, body) {

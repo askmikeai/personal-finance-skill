@@ -12,16 +12,13 @@ from datetime import date, timedelta
 from pathlib import Path
 from statistics import median
 
-from . import recurring
+from . import config, recurring
 
 LEVELS = ("ok", "warning", "serious", "critical")
 
 
 def load_json(path: Path, default):
-    try:
-        return json.loads(Path(path).read_text())
-    except (FileNotFoundError, json.JSONDecodeError):
-        return default
+    return config.load_json(path, default)
 
 
 def _d(s: str) -> date:

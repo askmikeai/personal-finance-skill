@@ -77,13 +77,11 @@ def pay_periods(bills: dict, balances: dict, accounts: dict[str, dict], projecti
 # ---------------------------------------------------------------- this month against your limits
 
 def load_limits(config_dir: Path | None) -> dict[str, int]:
-    """{category: cents a month} from config/budget.json; a missing or broken file means no limits yet."""
+    """{category: cents a month}; a missing file means no limits, a damaged file is an error."""
+    from .config import load_json
     if not config_dir:
         return {}
-    try:
-        raw = json.loads((Path(config_dir) / FILE).read_text()).get("limits") or {}
-    except (OSError, ValueError, AttributeError):
-        return {}
+    raw = load_json(Path(config_dir) / FILE, {}).get("limits") or {}
     return {str(k): round(float(v) * 100) for k, v in raw.items()
             if isinstance(v, (int, float)) and not isinstance(v, bool) and 0 <= v <= MAX_LIMIT}
 
@@ -93,10 +91,8 @@ def save_limits(config_dir: Path, changes: dict, known: set[str]) -> dict[str, f
     if not isinstance(changes, dict) or not changes:
         raise ValueError("no limits given")
     path = Path(config_dir) / FILE
-    try:
-        current = json.loads(path.read_text())
-    except (OSError, ValueError):
-        current = {}
+    from .config import load_json
+    current = load_json(path, {})
     limits = {k: v for k, v in (current.get("limits") or {}).items() if isinstance(v, (int, float)) and not isinstance(v, bool)}
     for cat, value in changes.items():
         if cat not in known:

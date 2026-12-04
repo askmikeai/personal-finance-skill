@@ -1,12 +1,12 @@
 """Everything the dashboard shows, as one JSON-ready dict."""
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 
 import json
 
-from . import actions, budget, cancel_guide, db, forecast, health, quadrants, recurring
+from . import actions, budget, cancel_guide, config, db, forecast, health, quadrants, recurring
 from .categorize import BILL_CATEGORIES, CATEGORY_GROUPS
 
 STATUSES = ("review", "keep", "cancel", "canceled", "ignore")
@@ -75,6 +75,9 @@ def build(conn, demo: bool = False, config_dir: Path | None = None) -> dict:
             r["info"] = json.loads(r["data"]) if r["data"] else {}
         balances = health.load_json(cfg / "balances.json", {})
         profile = health.load_json(cfg / "profile.json", {})
+        cards_cfg = health.load_json(cfg / "cards.json", {}).get("cards", [])
+        for card in cards_cfg:
+            card.setdefault("name", accounts_by_id.get(card["account_id"], {}).get("name", card["account_id"]))
         since = balances.get("as_of_time") or ((balances.get("as_of") or today.isoformat()) + "T00:00:00")
         transfers = [{**r["info"], "from_name": nick.get(r["info"]["from"], r["info"]["from"]),
                       "to_name": nick.get(r["info"]["to"], r["info"]["to"])}
@@ -82,7 +85,7 @@ def build(conn, demo: bool = False, config_dir: Path | None = None) -> dict:
                      if r["status"] == "done" and r["info"].get("type") == "transfer"
                      and still_coming(r, since, txns, accounts_by_id, today)]
         money_health = health.compute(
-            txns, streams, acct_rows, health.load_json(cfg / "cards.json", {}).get("cards", []), balances,
+            txns, streams, acct_rows, cards_cfg, balances,
             profile, today, transfers=transfers)
         own_last4 = {l4: a["id"] for a in health.load_json(cfg / "accounts.json", {}).get("accounts", []) for l4 in a.get("last4", [])}
         money_health["projection"] = forecast.build(txns, streams, accounts_by_id, own_last4, money_health["bills"], balances,
@@ -110,8 +113,19 @@ def build(conn, demo: bool = False, config_dir: Path | None = None) -> dict:
                                           for r in recent]
         money_health["nicknames"] = nick
         money_health["first_name"] = first_name
+        warnings = config.balance_warnings(balances, acct_rows, datetime.now())
+        configured_cards = {c["account_id"] for c in cards_cfg}
+        warnings += [f"{a['name']}: card settings are missing; debt and payment estimates are incomplete."
+                     for a in acct_rows if a["type"] == "credit" and a["id"] not in configured_cards]
+        warnings += money_health.get("warnings", [])
+        warnings += (money_health.get("projection") or {}).get("warnings", [])
+        warnings = list(dict.fromkeys(warnings))
+        money_health["data_quality"] = {"status": "unknown" if warnings else "ok", "warnings": warnings}
+        if warnings and money_health["level"] == "ok":
+            money_health["level"], money_health["headline"] = "warning", "Needs updated information"
         posted = balances.get("posted") or {}
         money_health["balances"] = {"as_of": balances.get("as_of"), "as_of_time": balances.get("as_of_time"),
+                                    "as_of_by_account": balances.get("as_of_by_account", {}),
                                     "source": balances.get("source"), "accounts": balances.get("accounts", {}),
                                     # available minus posted: what the bank shows as pending, already inside "accounts"
                                     "pending_cents": {k: round((balances.get("accounts", {}).get(k, v) - v) * 100) for k, v in posted.items()}}

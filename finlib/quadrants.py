@@ -42,12 +42,10 @@ def suggest(description: str) -> str | None:
 
 
 def load(config_dir: Path | None) -> dict[str, str]:
+    from .config import load_json
     if not config_dir:
         return {}
-    try:
-        raw = json.loads((Path(config_dir) / FILE).read_text()).get("sources") or {}
-    except (OSError, ValueError, AttributeError):
-        return {}
+    raw = load_json(Path(config_dir) / FILE, {}).get("sources") or {}
     return {str(k): v for k, v in raw.items() if v in CODES or v == NOT_INCOME}
 
 

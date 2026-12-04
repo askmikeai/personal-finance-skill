@@ -14,6 +14,7 @@ import threading
 from . import budget, db, quadrants, report, simplefin
 from .categorize import CATEGORY_GROUPS
 from .importer import recategorize
+from .config import ConfigError, load_json
 
 LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1", "[::1]"}
 _SYNC_LOCK = threading.Lock()   # one bank sync at a time
@@ -51,6 +52,12 @@ def make_handler(db_path: Path, rules_path: Path, static_dir: Path, demo: bool, 
             self._send(status, json.dumps(obj).encode(), "application/json; charset=utf-8")
 
         def do_GET(self):
+            try:
+                return self._get()
+            except ConfigError as exc:
+                return self._json({"error": f"Configuration error: {exc}", "code": "invalid_config"}, 422)
+
+        def _get(self):
             if not self._local():
                 return self._send(403, b"Forbidden", "text/plain")
             path = urlparse(self.path).path
@@ -78,6 +85,12 @@ def make_handler(db_path: Path, rules_path: Path, static_dir: Path, demo: bool, 
             return self._send(200, target.read_bytes(), ctype)
 
         def do_POST(self):
+            try:
+                return self._post()
+            except ConfigError as exc:
+                return self._json({"error": f"Configuration error: {exc}", "code": "invalid_config"}, 422)
+
+        def _post(self):
             # The custom header makes browsers refuse cross-site requests to this server.
             if not self._local() or self.headers.get("X-Finances") != "1":
                 return self._send(403, b"Forbidden", "text/plain")
@@ -161,10 +174,20 @@ def make_handler(db_path: Path, rules_path: Path, static_dir: Path, demo: bool, 
                     if not ok:
                         return self._json({"error": "bad balances"}, 400)
                     bal_path = Path(config_dir) / "balances.json"
-                    current = json.loads(bal_path.read_text()) if bal_path.exists() else {}
+                    current = load_json(bal_path, {})
+                    previous_time = current.get("as_of_time") or current.get("as_of")
+                    times = current.setdefault("as_of_by_account", {})
+                    for account_id in current.get("accounts", {}):
+                        times.setdefault(account_id, previous_time)
                     current.setdefault("accounts", {}).update({k: round(float(v), 2) for k, v in incoming.items()})
                     current["as_of"] = date.today().isoformat()
                     current["as_of_time"] = db.now_iso()
+                    times.update({k: current["as_of_time"] for k in incoming})
+                    bank_ids = {r["id"] for r in conn.execute("SELECT id FROM accounts WHERE type = 'bank'")}
+                    observed = [times.get(k) for k in bank_ids if k in current["accounts"]]
+                    oldest = min(observed) if observed and all(observed) else None
+                    current["as_of_time"] = oldest if oldest and "T" in oldest else None
+                    current["as_of"] = oldest[:10] if oldest else None
                     current["source"] = "you"
                     for stale in ("note", "posted", "pending", "invested"):   # the bank's own details belong to its own numbers
                         current.pop(stale, None)

@@ -167,10 +167,8 @@ def disconnect(data_dir: Path) -> None:
 
 
 def _read_json(path: Path, default):
-    try:
-        return json.loads(Path(path).read_text())
-    except (FileNotFoundError, json.JSONDecodeError):
-        return default
+    from .config import load_json
+    return load_json(path, default)
 
 
 def _write_json(path: Path, obj) -> None:
@@ -390,10 +388,16 @@ def import_account(conn, my_id: str, acct: dict, entry: dict, today: date | None
 def _apply_balances(config_dir: Path, pairs: list[tuple[dict, dict, dict]], today: date) -> None:
     """pairs: (SimpleFIN account, your account, map entry). Updates balances.json and cards.json."""
     balances = _read_json(Path(config_dir) / "balances.json", {})
+    balances.setdefault("accounts", {})
     cards = _read_json(Path(config_dir) / "cards.json", {"cards": []})
     by_card = {c.get("account_id"): c for c in cards.get("cards", [])}
-    oldest = None
-    posted, pending, invested = {}, [], {}
+    previous_time = balances.get("as_of_time") or balances.get("as_of")
+    times = balances.setdefault("as_of_by_account", {})
+    for account_id in balances.get("accounts", {}):
+        times.setdefault(account_id, previous_time)
+    posted = dict(balances.get("posted") or {})
+    pending = list(balances.get("pending") or [])
+    invested = dict(balances.get("invested") or {})
     for sf, mine, entry in pairs:
         raw = sf["balance_cents"]
         if raw is None:
@@ -404,25 +408,31 @@ def _apply_balances(config_dir: Path, pairs: list[tuple[dict, dict, dict]], toda
                 entry["balance_sign"] = 1 if raw > 0 else -1   # whichever way makes "owed" positive, as the bank site showed
             owed = raw * entry["balance_sign"] if entry.get("balance_sign") in (1, -1) else abs(raw)
             if card is not None:
-                card.update(balance=round(owed / 100, 2), as_of=today.isoformat(), balance_source="SimpleFIN")
+                card.update(balance=round(owed / 100, 2),
+                            as_of=sf["balance_date"][:10] if sf["balance_date"] else None,
+                            balance_as_of_time=sf["balance_date"], balance_source="SimpleFIN")
         else:
             use = sf["available_cents"] if mine.get("type") == "bank" and sf["available_cents"] is not None else raw
             balances.setdefault("accounts", {})[mine["id"]] = round(use / 100, 2)
+            times[mine["id"]] = sf["balance_date"]
             if mine.get("type") != "bank":
                 # an investment account: the total is what it's worth, "available" is the cash part that isn't invested
                 invested[mine["id"]] = {"name": sf["name"], "as_of_time": sf["balance_date"],
                                         "cash": round(sf["available_cents"] / 100, 2) if sf["available_cents"] is not None else None}
             if mine.get("type") == "bank":
-                if sf["balance_date"]:
-                    oldest = min(oldest, sf["balance_date"]) if oldest else sf["balance_date"]
                 # the available balance already counts money the bank shows as pending (a paycheck a day early,
                 # a card purchase not yet posted); the forecast needs to know, so it doesn't count those twice
                 posted[mine["id"]] = round(raw / 100, 2)
                 sign = entry.get("amount_sign") or 1
+                pending = [row for row in pending if row.get("account_id") != mine["id"]]
                 pending += [{"account_id": mine["id"], "date": row["date"], "amount_cents": row["amount_cents"] * sign,
                              "description": row["description"]} for row in sf.get("pending") or []]
-    balances["as_of_time"] = oldest or db.now_iso()
-    balances["as_of"] = balances["as_of_time"][:10]   # the day the bank reported, which can be before today
+    bank_ids = {a["id"] for a in my_accounts(config_dir) if a.get("type") == "bank"}
+    bank_ids.update(mine["id"] for _, mine, _ in pairs if mine.get("type") == "bank")
+    observed = [times.get(k) for k in bank_ids if k in balances.get("accounts", {})]
+    oldest = min(observed) if observed and all(observed) else None
+    balances["as_of_time"] = oldest if oldest and "T" in oldest else None
+    balances["as_of"] = oldest[:10] if oldest else None
     balances["posted"] = posted
     balances["pending"] = pending
     balances["invested"] = invested
