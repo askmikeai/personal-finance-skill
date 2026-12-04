@@ -152,8 +152,7 @@ def project(model: dict, events: list[dict], balances: dict, accounts: dict[str,
         if not m:
             continue
         mine = [e for e in events if e.get("affects_cash") and not e.get("in_balance")   # in_balance: the bank already counts it
-                and (e["account_id"] in start_bal if acct == ALL else e["account_id"] == acct)
-                and not (acct == ALL and e["kind"] == "transfer" and e["name"].startswith("Your transfer"))]
+                and (e["account_id"] in start_bal if acct == ALL else e["account_id"] == acct)]
         sched: dict[str, int] = defaultdict(int)
         for e in mine:
             sched[e["date"]] += e["amount_cents"]
