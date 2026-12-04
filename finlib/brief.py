@@ -152,13 +152,14 @@ def render(data: dict, sync: dict, new: list[dict], seen_at: str | None, today: 
     # ---- available to spend, by pay period
     spend = h.get("spend") or {"periods": []}
     if spend["periods"]:
-        out += ["", "== AVAILABLE TO SPEND (what is left after everything scheduled) =="]
+        out += ["", "== AVAILABLE TO SPEND (after scheduled withdrawals and payment reserves) =="]
         for p in spend["periods"]:
             span = f"{'Now' if p['current'] else day(p['from'], today)} to {day(p['last_day'], today)} ({p['days']} days)"
             start = f"{money(p['starts_with_cents'])} in the accounts" if p["current"] else f"{money(p['in_cents'])} coming in"
             if p["current"] and p["in_cents"]:
                 start += f" plus {money(p['in_cents'])} coming in"
-            line = f"{span}: {start}, {money(p['out_cents'])} scheduled out, so {money(p['available_cents'])} available"
+            reserve = f", {money(p['reserved_cents'])} reserved for minimum payments not yet reflected in bank balances" if p.get("reserved_cents") else ""
+            line = f"{span}: {start}, {money(p['out_cents'])} scheduled out{reserve}, so {money(p['available_cents'])} available"
             line += f" (about {money(p['per_day_cents'])} a day)." if p["available_cents"] > 0 else " (nothing left for everyday spending)."
             if p.get("usual_cents"):
                 line += f" Usual everyday spending over those days: about {money(p['usual_cents'])}."
@@ -168,7 +169,8 @@ def render(data: dict, sync: dict, new: list[dict], seen_at: str | None, today: 
     hab = (h.get("projection") or {}).get("habits") or {}
     if hab:
         out += ["", "== EVERYDAY SPENDING (debit card, Cash App, ATM; no bills or card payments) ==",
-                f"Usual: about {money(hab['usual_cents'])} a day, from the last {hab['weeks_learned']} weeks."]
+                f"Usual: about {money(hab['usual_cents'])} a day, from " +
+                (f"{hab['observed_days']} observed days." if hab.get("observed_days") is not None else f"the last {hab['weeks_learned']} weeks.")]
         if hab.get("before_cents") is not None:
             diff = hab["recent_cents"] - hab["before_cents"]
             trend = "about the same as" if abs(diff) * 10 < max(hab["before_cents"], 1) else f"{money(abs(diff))} a day {'LESS' if diff < 0 else 'MORE'} than"
@@ -224,7 +226,8 @@ def render(data: dict, sync: dict, new: list[dict], seen_at: str | None, today: 
         out += ["", f"== ON YOUR CARDS, NEXT {SOON_DAYS} DAYS (no cash leaves a bank account) =="]
         for e in card:
             if e["kind"] == "due":
-                out.append(f"  {day(e['date'], today):<12} PROBLEM: {e['name']}. {e.get('note') or ''}".rstrip())
+                state = "PENDING" if e.get("payment_status") == "confirmed_pending_clear" else "PROBLEM"
+                out.append(f"  {day(e['date'], today):<12} {state}: {e['name']}. {e.get('note') or ''}".rstrip())
             else:
                 state = {"cancel": " (marked to cancel)", "review": " (not decided yet)"}.get(e.get("status"), "")
                 out.append(f"  {day(e['date'], today):<12} {money(e['amount_cents'], True):>11}  {item_name(e)} on {label(e['account_id'])}{state}")

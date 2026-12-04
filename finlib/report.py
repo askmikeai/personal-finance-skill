@@ -54,10 +54,19 @@ def build(conn, demo: bool = False, config_dir: Path | None = None) -> dict:
                 for r in conn.execute("SELECT stream_key, status, note FROM recurring_status")}
 
     streams = recurring.detect(txns)
+    legacy_counts = {}
     for s in streams:
-        saved = statuses.get(s["key"], {})
+        for key in s.get("legacy_keys", []):
+            legacy_counts[key] = legacy_counts.get(key, 0) + 1
+    for s in streams:
+        saved = statuses.get(s["key"])
+        if saved is None:
+            # An old merchant-wide choice is safe only when it maps to exactly one account stream.
+            saved = next((statuses[key] for key in s.get("legacy_keys", [])
+                          if legacy_counts[key] == 1 and key in statuses), {})
         s["status"] = saved.get("status", "review")
         s["note"] = saved.get("note", "")
+        statuses[s["key"]] = saved
     desc = {(t["merchant_key"], t["date"], -t["amount_cents"], t["account_id"]): t["description"].upper() for t in txns}
     for s in streams:
         texts = [desc.get((s["merchant_key"], c["date"], c["amount_cents"], c["account_id"]), "") for c in s["charges"][:6]]
@@ -133,8 +142,14 @@ def build(conn, demo: bool = False, config_dir: Path | None = None) -> dict:
         def hidden_now(st):
             return st["status"] == "done" or (st["until"] or "") > today.isoformat()
 
-        money_health["actions"] = [x for x in todo if not (x["id"] in done and hidden_now(done[x["id"]]))]
-        recent = sorted((r for r in done.values() if hidden_now(r)), key=lambda r: r["updated_at"], reverse=True)[:12]
+        saved_actions = {x["id"]: actions.saved_value(x, done) for x in todo}
+        money_health["actions"] = [x for x in todo if not (saved_actions[x["id"]] and hidden_now(saved_actions[x["id"]]))]
+        # A newer per-account choice supersedes old merchant-wide marks. Do not
+        # show the superseded mark as a second hidden action or Undo target.
+        superseded = {key for x in todo for key in x.get("legacy_ids", [])
+                      if key in done and done[key] is not saved_actions[x["id"]]}
+        recent = sorted((r for key, r in done.items() if key not in superseded and hidden_now(r)),
+                        key=lambda r: r["updated_at"], reverse=True)[:12]
         money_health["actions_hidden"] = [{"id": r["id"], "status": r["status"], "title": r["info"].get("title") or r["id"]}
                                           for r in recent]
         money_health["nicknames"] = nick

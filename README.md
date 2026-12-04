@@ -141,6 +141,22 @@ Then open each file in `config/` in a text editor and replace the made-up entrie
 | `subscriptions_seen.json` | subscriptions billed through your Amazon account, copied by hand | optional |
 | `today.json` | your own wording or button for an item on the Today list | optional |
 
+An uncovered card minimum is reserved from Available to spend, even after its due date. It is shown as **unconfirmed**, not proof of a missed payment. After checking the card's payment history, set `minimum_paid_for` on that card to its statement's `due_date` (for example, `"minimum_paid_for": "2026-12-10"`). This confirms only that statement and stops the overdue confirmation reminder; it does **not** release cash that is still leaving your bank.
+
+After the payment clears the funding bank, record both the statement it clears and the clearing date or time. For example, these fields on the card confirm the December 10 statement, cleared December 11:
+
+```json
+"minimum_paid_for": "2026-12-10",
+"minimum_payment_cleared_for": "2026-12-10",
+"minimum_payment_cleared_at": "2026-12-11T14:30:00"
+```
+
+The reserve is released only when both statement dates match the current `due_date`, `pay_from` identifies the funding bank, and that account's balance snapshot is at or after the clearing timestamp. If either time value contains only a date, the balance must be from a later day. Without these confirmations and a sufficiently recent funding balance, the amount stays reserved from the combined bank total. Update the due date and minimum for the next statement; old confirmation and clearing fields do not confirm a new statement.
+
+Forecasts use observed history rather than treating missing earlier months as zero spending. They flag short histories, but transaction dates cannot prove that an import is complete. Payroll projections require a recent repeating stream; an old employer or a single deposit is not projected indefinitely. Recognized twice-monthly payroll uses calendar dates, with 24 payments per year, rather than a two-week interval. Holiday shifts and changes in pay still need checking against your employer's schedule.
+
+Recurring charges are tracked separately for each account. An old merchant-wide Keep or Cancel choice carries forward only if it matches one account's stream unambiguously; otherwise those streams return to Review so a cancellation on one account cannot hide a charge on another.
+
 The first name is optional. With `"first_name": "Alex"` the dashboard says "Good morning, Alex." and "Alex, pay $40 more on your card". Without it, it says "Good morning." and "Pay $40 more on your card".
 
 The program writes three more files in `config/` by itself: `budget.json` (your monthly limits), `income.json` (your income boxes) and `simplefin_map.json` (your bank-sync matches).

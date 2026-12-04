@@ -6,9 +6,10 @@ signal is flagged; they are not advice.
 """
 from __future__ import annotations
 
+import calendar
 import json
 from collections import defaultdict
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from statistics import median
 
@@ -51,32 +52,39 @@ def _add_months(d: date, n: int) -> date:
 # ---------------------------------------------------------------- income
 
 def paychecks(txns: list[dict], today: date) -> dict | None:
-    """Find the salary deposit stream (descriptions with PAYROLL) and project the next paydays."""
-    pay = [t for t in txns if t["kind"] == "income" and "PAYROLL" in t["description"].upper()]
+    """Find a recent, repeating salary stream; never extrapolate a stopped or single deposit."""
+    pay = [t for t in txns if t["kind"] == "income" and t["amount_cents"] > 0
+           and "PAYROLL" in t["description"].upper() and t["date"] <= today.isoformat()]
     if not pay:
         return None
     groups: dict[str, list[dict]] = defaultdict(list)
     for t in pay:
         groups[t["merchant_key"]].append(t)
-    items = sorted(max(groups.values(), key=lambda g: sum(t["amount_cents"] for t in g)), key=lambda t: t["date"])
+    candidates = []
+    for group in groups.values():
+        items = sorted(group, key=lambda t: t["date"])
+        dates = [_d(t["date"]) for t in items[-8:]]
+        semi = _semimonthly_days(dates, today)
+        cad = ("Twice a month", 16, 2) if semi else recurring.cadence_of(dates)
+        if not cad or cad[0] not in ("Weekly", "Every 2 weeks", "Monthly", "Twice a month"):
+            continue
+        if (today - dates[-1]).days > cad[1] * 1.5 + 3:
+            continue
+        candidates.append((items, cad, semi))
+    if not candidates:
+        return None
+    items, (label, gap, per_month), semi = max(candidates, key=lambda g: (
+        g[0][-1]["date"], sum(t["amount_cents"] for t in g[0][-3:])))
     dates = [_d(t["date"]) for t in items]
-    cad = recurring.cadence_of(dates)
-    label, gap, per_month = cad if cad else ("Irregular", 14, 26 / 12)
     typical = int(median([t["amount_cents"] for t in items[-3:]]))
     last = dates[-1]
-    upcoming = []
-    k = 1
-    while len(upcoming) < 4 and k < 60:
-        nxt = last + timedelta(days=14 * k) if label == "Every 2 weeks" else \
-            last + timedelta(days=7 * k) if label == "Weekly" else _add_months(last, k)
-        if nxt >= today:
-            upcoming.append(nxt.isoformat())
-        k += 1
+    upcoming = [d.isoformat() for d in _pay_dates(last, label, semi, today, today + timedelta(days=130))][:4]
     year_ago = today - timedelta(days=365)
     return {
         "source": items[-1]["merchant"],
         "account_id": items[-1]["account_id"],
         "cadence": label,
+        "schedule_days": semi,
         "typical_cents": typical,
         "last_date": last.isoformat(),
         "next_dates": upcoming,
@@ -85,6 +93,46 @@ def paychecks(txns: list[dict], today: date) -> dict | None:
         "received_12m_cents": sum(t["amount_cents"] for t in items if _d(t["date"]) > year_ago),
         "count_12m": sum(1 for t in items if _d(t["date"]) > year_ago),
     }
+
+
+def _semimonthly_days(dates: list[date], today: date) -> list[int]:
+    """Recognize two calendar dates a month; 31 represents the last day of short months."""
+    if not dates:
+        return []
+    # The rolling sample can start halfway through a month, and the current month
+    # has not finished yet. Neither boundary can tell us how many paydays a full
+    # month contains. Keep incomplete *interior* months in the denominator.
+    first_month = min(dates).replace(day=1)
+    current_month = today.replace(day=1)
+    by_month: dict[tuple[int, int], list[int]] = defaultdict(list)
+    month = _add_months(first_month, 1)
+    while month < current_month:
+        by_month[month.year, month.month] = []
+        month = _add_months(month, 1)
+    for d in sorted(set(dates)):
+        if not first_month < d.replace(day=1) < current_month:
+            continue
+        by_month[d.year, d.month].append(31 if d.day == calendar.monthrange(d.year, d.month)[1] else d.day)
+    pairs = [tuple(days) for days in by_month.values() if len(days) == 2]
+    if len(pairs) < 2:
+        return []
+    pair = max(set(pairs), key=pairs.count)
+    return list(pair) if pairs.count(pair) / len(by_month) >= 0.75 else []
+
+
+def _pay_dates(last: date, cadence: str, schedule_days: list[int], today: date, horizon: date):
+    if cadence != "Twice a month":
+        if cadence not in ("Weekly", "Every 2 weeks", "Monthly"):
+            return
+        yield from _occurrences(last, cadence, today, horizon)
+        return
+    month = last.replace(day=1)
+    while month <= horizon:
+        for day in schedule_days:
+            d = month.replace(day=min(day, calendar.monthrange(month.year, month.month)[1]))
+            if d > last and today <= d <= horizon:
+                yield d
+        month = _add_months(month, 1)
 
 
 def other_income(txns: list[dict], today: date, payroll_key: str | None) -> dict:
@@ -115,12 +163,12 @@ def card_table(cards: list[dict], txns: list[dict], today: date) -> list[dict]:
             if _d(t["date"]) >= since:
                 by_day[t["date"]] -= t["amount_cents"]
         recent = [by_day[d] for d in sorted(by_day, reverse=True)[:3]]
-        monthly_interest = round(sum(recent) / 3) if recent else 0
+        monthly_interest = round(sum(recent) / len(recent)) if recent else 0
         balance = round((c.get("balance") or 0) * 100)
         limit = round((c.get("credit_line") or 0) * 100)
         apr = c.get("purchase_apr")
         apr_estimated = False
-        if apr is None and balance > 0 and monthly_interest:
+        if apr is None and balance > 0 and monthly_interest and len(recent) >= 3:
             apr = round(monthly_interest * 12 / balance * 100, 1)
             apr_estimated = True
         flags = []
@@ -129,6 +177,7 @@ def card_table(cards: list[dict], txns: list[dict], today: date) -> list[dict]:
         if c.get("past_due"):
             flags.append(("critical", "Past due"))
         minimum = round((c.get("minimum_due") or 0) * 100)
+        minimum_confirmed = bool(c.get("due_date") and c.get("minimum_paid_for") == c["due_date"])
         auto = c.get("autopay_amount")
         if auto is not None and minimum and round(auto * 100) < minimum:
             flags.append(("critical", "Autopay is less than the minimum"))
@@ -145,8 +194,12 @@ def card_table(cards: list[dict], txns: list[dict], today: date) -> list[dict]:
             "balance_cents": balance, "limit_cents": limit,
             "utilization": round(balance / limit, 3) if limit else None,
             "apr": apr, "apr_estimated": apr_estimated, "monthly_interest_cents": monthly_interest,
+            "interest_observations": len(recent), "interest_history_limited": len(recent) < 3,
             "interest_12m_cents": sum(-t["amount_cents"] for t in interest if _d(t["date"]) > today - timedelta(days=365)),
             "due_date": c.get("due_date"), "minimum_cents": minimum,
+            "minimum_paid": False, "minimum_confirmed": minimum_confirmed,
+            "minimum_payment_cleared_at": c.get("minimum_payment_cleared_at"),
+            "minimum_payment_cleared_for": c.get("minimum_payment_cleared_for"),
             "autopay_cents": None if auto is None else round(auto * 100), "autopay_date": c.get("autopay_date"),
             "pay_from": c.get("pay_from"), "autopay_note": c.get("autopay_note"), "as_of": c.get("as_of"),
             "flags": [{"level": l, "text": t} for l, t in flags],
@@ -172,12 +225,13 @@ def _step(d: date, cadence: str) -> date:
 
 def _occurrences(last: date, cadence: str, today: date, horizon: date):
     """Dates after `last` that fall between today and the horizon."""
-    d, guard = _step(last, cadence), 0
-    while d < today and guard < 120:
-        d, guard = _step(d, cadence), guard + 1
-    while d <= horizon and guard < 240:
-        yield d
-        d, guard = _step(d, cadence), guard + 1
+    for n in range(1, 241):
+        d = last + timedelta(days=STEP_DAYS[cadence] * n) if cadence in STEP_DAYS else \
+            _add_months(last, STEP_MONTHS.get(cadence, 1) * n)
+        if d > horizon:
+            break
+        if d >= today:
+            yield d
 
 
 PAY_SHARE = 0.6   # available minus posted has to be this much of a paycheck to say "it's already in there"
@@ -194,9 +248,9 @@ def mark_in_balance(events: list[dict], balances: dict) -> None:
         paycheck that is due within two days.
     Needs balances["posted"] (bank sync writes it); balances typed in by hand say nothing about pending money."""
     posted = balances.get("posted") or {}
-    if not posted or not balances.get("as_of"):
+    if not posted:
         return
-    as_of = _d(balances["as_of"])
+    dates = balances.get("as_of_by_account") or {}
     available = balances.get("accounts") or {}
     rows: dict[str, list[dict]] = defaultdict(list)
     for r in balances.get("pending") or []:
@@ -204,6 +258,10 @@ def mark_in_balance(events: list[dict], balances: dict) -> None:
     unexplained = {a: round((available.get(a, v) - v) * 100) - sum(r["amount_cents"] for r in rows[a]) for a, v in posted.items()}
     for e in events:
         acct, amount = e["account_id"], e["amount_cents"]
+        stamp = dates.get(acct, balances.get("as_of_time") or balances.get("as_of"))
+        if not stamp:
+            continue
+        as_of = _d(str(stamp)[:10])
         ahead = (_d(e["date"]) - as_of).days
         if not e.get("affects_cash") or acct not in posted or not amount or not 0 <= ahead <= PENDING_DAYS:
             continue
@@ -216,6 +274,29 @@ def mark_in_balance(events: list[dict], balances: dict) -> None:
         elif e["kind"] == "pay" and ahead <= 2 and unexplained[acct] >= PAY_SHARE * amount:
             unexplained[acct] -= amount
             e["in_balance"], e["note"] = True, "Your bank already counts this deposit in your available balance"
+
+
+def _minimum_reflected_in_balance(card: dict, balances: dict) -> bool:
+    """A recorded payment does not free cash until its funding balance includes the clearing."""
+    if (not card.get("minimum_confirmed") or not card.get("pay_from") or not card.get("minimum_payment_cleared_at")
+            or card.get("minimum_payment_cleared_for") != card.get("due_date")):
+        return False
+    account = card["pay_from"]
+    if account not in (balances.get("accounts") or {}):
+        return False
+    stamp = (balances.get("as_of_by_account") or {}).get(account, balances.get("as_of_time") or balances.get("as_of"))
+    if not stamp:
+        return False
+    cleared = str(card["minimum_payment_cleared_at"])
+    stamp = str(stamp)
+    # A date-only snapshot could precede a payment later that day. Wait for the next
+    # day's balance unless both timestamps give an unambiguous ordering.
+    if len(stamp) <= 10 or len(cleared) <= 10:
+        return _d(stamp[:10]) > _d(cleared[:10])
+    observed, paid = datetime.fromisoformat(stamp), datetime.fromisoformat(cleared)
+    if (observed.tzinfo is None) != (paid.tzinfo is None):
+        return observed.date() > paid.date()
+    return observed >= paid
 
 
 def upcoming_bills(cards: list[dict], streams: list[dict], accounts: dict[str, dict], balances: dict,
@@ -231,6 +312,7 @@ def upcoming_bills(cards: list[dict], streams: list[dict], accounts: dict[str, d
                        "affects_cash": accounts.get(acct, {}).get("type") == "bank" and kind != "due", **extra})
 
     for c in cards:
+        c["minimum_paid"] = _minimum_reflected_in_balance(c, balances)
         auto = c.get("autopay_cents")
         if auto and c.get("autopay_date") and c.get("pay_from"):
             first = _d(c["autopay_date"])
@@ -238,12 +320,17 @@ def upcoming_bills(cards: list[dict], streams: list[dict], accounts: dict[str, d
                 if today <= d <= horizon:
                     add(d, f"{c['name']} payment", -auto, c["pay_from"], "card_payment")
         minimum = c.get("minimum_cents") or 0
-        if c.get("due_date") and minimum and (not auto or auto < minimum):
+        if c.get("due_date") and minimum and not c.get("minimum_paid") and (not auto or auto < minimum):
             d = _d(c["due_date"])
-            if today <= d <= horizon:
+            if d <= horizon:
                 short = minimum - (auto or 0)
-                add(d, f"{c['name']} minimum due", 0, c["account_id"], "due",
-                    f"Minimum ${minimum / 100:,.2f}, autopay sends ${(auto or 0) / 100:,.2f}, ${short / 100:,.2f} not covered")
+                confirmed = c.get("minimum_confirmed")
+                state = "waiting for bank balance" if confirmed else "unconfirmed" if d < today else "due"
+                add(max(d, today), f"{c['name']} minimum payment {state}", 0,
+                    c["account_id"], "due",
+                    f"Minimum ${minimum / 100:,.2f}, autopay sends ${(auto or 0) / 100:,.2f}; reserve ${short / 100:,.2f} until the funding balance reflects the payment",
+                    reserve_cents=short, pay_from=c.get("pay_from"), due_date=d.isoformat(),
+                    payment_status="confirmed_pending_clear" if confirmed else "unconfirmed", overdue=d < today and not confirmed)
         if any(f["text"] == "Past due" for f in c["flags"]):
             add(today, f"{c['name']} is past due", 0, c["account_id"], "due", "No payment scheduled")
 
@@ -259,7 +346,7 @@ def upcoming_bills(cards: list[dict], streams: list[dict], accounts: dict[str, d
 
     if pay:
         d = _d(pay["last_date"])
-        for d in _occurrences(d, pay["cadence"] if pay["cadence"] != "Irregular" else "Every 2 weeks", today, horizon):
+        for d in _pay_dates(d, pay["cadence"], pay.get("schedule_days") or [], today, horizon):
             add(d, "Paycheck (estimated)", pay["typical_cents"], pay["account_id"], "pay")
 
     for index, t in enumerate(transfers):  # report.py reconciles each side against that account's snapshot
@@ -394,8 +481,10 @@ def payoff(balance_cents: int, apr: float | None, payment_cents: int | None) -> 
         return {"months": 0, "interest_cents": 0, "status": "paid"}
     if not payment_cents:
         return {"months": None, "interest_cents": None, "status": "no payment"}
-    if not apr:
+    if apr is None:
         return {"months": None, "interest_cents": None, "status": "unknown rate"}
+    if apr == 0:
+        return {"months": (balance_cents + payment_cents - 1) // payment_cents, "interest_cents": 0, "status": "ok"}
     r = apr / 100 / 12
     bal, months, interest = float(balance_cents), 0, 0.0
     while bal > 0 and months < 600:
@@ -416,9 +505,18 @@ def compute(txns: list[dict], streams: list[dict], accounts_list: list[dict], ca
     today = today or date.today()
     accounts = {a["id"]: a for a in accounts_list}
     pay = paychecks(txns, today)
+    warnings = []
+    if pay is None and any(t["kind"] == "income" and "PAYROLL" in t.get("description", "").upper() for t in txns):
+        warnings.append("No active repeating payroll schedule could be verified. Past payroll deposits are not projected as future income.")
     other = other_income(txns, today, None if not pay else next(
         (t["merchant_key"] for t in txns if t["kind"] == "income" and t["merchant"] == pay["source"]), None))
     cards = card_table(cards_cfg, txns, today)
+    for c in cards:
+        if c["balance_cents"] > 0 and c["apr"] is None:
+            if c["interest_observations"]:
+                warnings.append(f"{c['name']}: only {c['interest_observations']} recent interest statements observed; enter the APR for a payoff estimate.")
+            else:
+                warnings.append(f"{c['name']}: purchase APR is unknown; enter it for a payoff estimate.")
     bills = upcoming_bills(cards, streams, accounts, balances, pay, today, transfers=transfers)
 
     gross = round((profile.get("annual_gross_income") or 0) * 100)
@@ -437,10 +535,16 @@ def compute(txns: list[dict], streams: list[dict], accounts_list: list[dict], ca
     first_of_month = today.replace(day=1)
     six_ago = _add_months(first_of_month, -6)
     window = [t for t in txns if six_ago <= _d(t["date"]) < first_of_month]
+    observed_start = max(six_ago, min((_d(t["date"]) for t in txns), default=first_of_month))
+    history_days = max(0, (first_of_month - observed_start).days)
+    full_days = (first_of_month - six_ago).days
+    divisor = 6 if history_days >= full_days else history_days / (365.25 / 12)
+    if history_days < full_days:
+        warnings.append(f"Spending history covers only {history_days} observed days before this month; missing months are not counted as zero spending.")
     spend_6 = -sum(t["amount_cents"] for t in window if t["kind"] == "spend")
     income_6 = sum(t["amount_cents"] for t in window if t["kind"] == "income")
-    spend_month = round(spend_6 / 6)
-    income_month = round(income_6 / 6)
+    spend_month = round(spend_6 / divisor) if divisor else 0
+    income_month = round(income_6 / divisor) if divisor else 0
     cash = sum(round(v * 100) for k, v in (balances.get("accounts") or {}).items()
                if accounts.get(k, {}).get("type") == "bank")
 
@@ -476,7 +580,7 @@ def compute(txns: list[dict], streams: list[dict], accounts_list: list[dict], ca
     if income_month:
         ratio = spend_month / income_month
         check("cashflow", "Spending vs income", f"{ratio:.0%}",
-              f"Last 6 months: spent about ${spend_month / 100:,.0f} a month against ${income_month / 100:,.0f} coming in.",
+              f"Observed history ({history_days} days): spent about ${spend_month / 100:,.0f} a month against ${income_month / 100:,.0f} coming in.",
               _grade(ratio, 0.85, 0.95, 1.05))
     if spend_month:
         months = cash / spend_month
@@ -515,13 +619,14 @@ def compute(txns: list[dict], streams: list[dict], accounts_list: list[dict], ca
     }
 
     return {
-        "level": level, "headline": headline, "checks": checks, "counts": counts,
+        "level": level, "headline": headline, "checks": checks, "counts": counts, "warnings": warnings,
         "drowning": drowning, "monthly": monthly_series(txns, today),
         "income": {"gross_year_cents": gross, "pay": pay, "other": other, "take_home_month_cents": take_home_month},
         "debt": {"total_cents": debt, "limits_cents": limits, "minimums_cents": minimums,
                  "interest_fees_12m_cents": fees_total, "monthly_interest_cents": sum(c["monthly_interest_cents"] for c in cards)},
         "cards": cards, "bills": bills,
-        "spending": {"per_month_cents": spend_month, "income_per_month_cents": income_month},
+        "spending": {"per_month_cents": spend_month, "income_per_month_cents": income_month,
+                     "history_days": history_days, "history_limited": history_days < full_days},
         "waste": waste_signals(txns, streams, today),
     }
 
