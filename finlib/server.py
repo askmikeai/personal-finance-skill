@@ -142,6 +142,8 @@ def make_handler(db_path: Path, rules_path: Path, static_dir: Path, demo: bool, 
                         until = (today + timedelta(days=1)).isoformat() if status == "later" else None
                         info = {"title": str(body.get("title") or "")[:200]}
                         t = body.get("transfer")
+                        if isinstance(t, dict) and "from" in t and t["from"] is None:
+                            t = None    # no account could spare the money (actions.py): mark the to-do done, record no move
                         if status == "done" and t is not None:
                             known = {r["id"] for r in conn.execute("SELECT id FROM accounts")}
                             if (not isinstance(t, dict) or not isinstance(t.get("from"), str)

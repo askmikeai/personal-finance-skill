@@ -119,6 +119,19 @@ class RuntimeHTTP(unittest.TestCase):
         self.assertEqual(self.request("/api/action", {"id": "fixture", "status": "done",
                          "transfer": {"from": "chk", "to": "card", "amount_cents": 100}})[0], 200)
 
+    def test_transfer_todo_with_no_source_account_can_be_marked_done(self):
+        # When no other bank account can spare the money, actions.py builds the to-do's transfer with
+        # "from": None and the dashboard posts it unchanged: the to-do is marked done, no move is recorded.
+        self.start()
+        self.assertEqual(self.request("/api/action", {"id": "fixture", "status": "done", "title": "Synthetic move",
+                         "transfer": {"from": None, "to": "chk", "amount_cents": 100}})[0], 200)
+        with closing(db.connect(self.db_path)) as conn:
+            row = conn.execute("SELECT status, data FROM action_status WHERE id = 'fixture'").fetchone()
+        self.assertEqual((row[0], json.loads(row[1])), ("done", {"title": "Synthetic move"}))
+        # a transfer that leaves the source out altogether is still malformed
+        self.assertEqual(self.request("/api/action", {"id": "other", "status": "done",
+                         "transfer": {"to": "chk", "amount_cents": 100}})[0], 400)
+
 
 class CredentialStorage(unittest.TestCase):
     # Intentionally fake, local-only storage fixtures: .invalid cannot name a real bank feed.
