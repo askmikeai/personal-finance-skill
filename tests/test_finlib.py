@@ -753,7 +753,7 @@ class BankSync(unittest.TestCase):
         accounts, messages = simplefin.normalize(self.payload())
         guess = simplefin.suggest(accounts, simplefin.my_accounts(self.cfg), ("7777",))
         self.assertEqual(guess, {"A1": "chk", "A2": "skip", "A3": "card"})
-        self.assertEqual(messages, [{"code": "con.auth", "msg": "Authentication failed for Example Bank"}])
+        self.assertEqual(messages, [{"source": "simplefin", "code": "con.auth", "msg": "Authentication failed for Example Bank"}])
         self.assertEqual(len(accounts[0]["transactions"]), 5)   # the pending one is left out
 
     def test_sync_adds_only_what_the_csvs_missed(self):

@@ -100,6 +100,8 @@ def render(data: dict, sync: dict, new: list[dict], seen_at: str | None, today: 
     warnings = list((h.get("data_quality") or {}).get("warnings", []))
     warnings += balance_warnings(bal, h.get("tracked_accounts", data["accounts"]), now)
     append_warnings(warnings)
+    append_warnings(m.get("msg") for m in sync.get("messages") or []
+                    if isinstance(m, dict) and m.get("source") == "app")
     if shown_warnings:
         out.append("Assessment incomplete: do not conclude that nothing needs attention from these estimates.")
     if not sync.get("connected"):
@@ -107,7 +109,8 @@ def render(data: dict, sync: dict, new: list[dict], seen_at: str | None, today: 
     else:
         out.append(f"Last sync with the banks: {when(sync.get('last_sync'))}.")
         for m in sync.get("messages") or []:
-            out.append(f"WARNING, SimpleFIN says: {m.get('msg') if isinstance(m, dict) else m}")
+            if not (isinstance(m, dict) and m.get("source") == "app"):
+                out.append(f"WARNING, SimpleFIN says: {m.get('msg') if isinstance(m, dict) else m}")
         if sync.get("needs_matching"):
             out.append(f"WARNING: {sync['needs_matching']} bank accounts are waiting to be matched (dashboard, Settings, Bank connection).")
 

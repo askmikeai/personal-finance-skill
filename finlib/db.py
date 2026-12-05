@@ -46,6 +46,25 @@ CREATE INDEX IF NOT EXISTS tx_date     ON transactions(date);
 CREATE INDEX IF NOT EXISTS tx_merchant ON transactions(merchant_key);
 CREATE INDEX IF NOT EXISTS tx_account  ON transactions(account_id);
 
+-- Every imported source row keeps its identity even when two sources describe
+-- the same transaction. A CSV row must not be reused to hide a later bank row.
+CREATE TABLE IF NOT EXISTS transaction_sources (
+    source_uid       TEXT PRIMARY KEY,
+    transaction_id   INTEGER NOT NULL REFERENCES transactions(id) ON DELETE CASCADE,
+    source_type      TEXT NOT NULL,
+    account_identity TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS source_transaction ON transaction_sources(transaction_id);
+CREATE INDEX IF NOT EXISTS source_account ON transaction_sources(account_identity);
+
+-- Keep established reconciliation links after a bank account is remapped, so
+-- remapping it back can rejoin the original CSV row instead of duplicating it.
+CREATE TABLE IF NOT EXISTS source_matches (
+    bank_source_uid TEXT NOT NULL REFERENCES transaction_sources(source_uid) ON DELETE CASCADE,
+    csv_source_uid  TEXT NOT NULL REFERENCES transaction_sources(source_uid) ON DELETE CASCADE,
+    PRIMARY KEY(bank_source_uid, csv_source_uid)
+);
+
 -- Fixes made in the dashboard: one category per merchant.
 CREATE TABLE IF NOT EXISTS merchant_rules (
     merchant_key TEXT PRIMARY KEY,
@@ -76,15 +95,44 @@ CREATE TABLE IF NOT EXISTS meta (
 );
 """
 
+PROVENANCE_MIGRATION = "migration:transaction_provenance:v1"
+
 
 def connect(path: str | Path) -> sqlite3.Connection:
     path = Path(path)
     os.makedirs(path.parent, exist_ok=True)
     conn = sqlite3.connect(str(path))
     conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA foreign_keys = ON")
-    conn.executescript(SCHEMA)
+    try:
+        conn.execute("PRAGMA foreign_keys = ON")
+        conn.executescript(SCHEMA)
+        _migrate_provenance(conn)
+    except BaseException:
+        conn.close()
+        raise
     return conn
+
+
+def _migrate_provenance(conn: sqlite3.Connection) -> None:
+    """Adopt legacy identities once, including intermediate provenance schemas."""
+    if get_meta(conn, PROVENANCE_MIGRATION) == "1":
+        return
+    with conn:
+        # Another request may finish the migration while this connection waits.
+        # Lock before rechecking so only one connection performs the backfills.
+        conn.execute("BEGIN IMMEDIATE")
+        if get_meta(conn, PROVENANCE_MIGRATION) == "1":
+            return
+        # Older CSV rows already have deterministic ids. Bank rows are adopted
+        # when their provider ids are next seen; old databases did not retain them.
+        conn.execute("INSERT OR IGNORE INTO transaction_sources(source_uid, transaction_id, source_type, account_identity) "
+                     "SELECT 'csv:' || uid, id, 'csv', account_id FROM transactions "
+                     "WHERE source_file IS NULL OR source_file NOT LIKE 'simplefin:%'")
+        conn.execute("INSERT OR IGNORE INTO source_matches(bank_source_uid, csv_source_uid) "
+                     "SELECT bank.source_uid, csv.source_uid FROM transaction_sources bank "
+                     "JOIN transaction_sources csv ON csv.transaction_id = bank.transaction_id "
+                     "WHERE bank.source_type = 'simplefin' AND csv.source_type = 'csv'")
+        set_meta(conn, PROVENANCE_MIGRATION, "1")
 
 
 def now_iso() -> str:
