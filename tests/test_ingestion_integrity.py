@@ -93,6 +93,145 @@ class IngestionIntegrity(unittest.TestCase):
         self.csv([RawTxn("2026-11-30", "Acme Supply North", -500), RawTxn("2026-12-01", "Acme Supply South", -500)])
         self.assertEqual(self.sync([bank_tx("acme", "2026-12-03", "Acme Supply")])["added"], 1)
 
+    def test_short_one_word_merchant_does_not_choose_between_candidates(self):
+        for feed_day in ("2026-12-01", "2026-12-03"):
+            with self.subTest(feed_day=feed_day):
+                rows = [{"date": "2026-12-01", "description": description}
+                        for description in ("SHELL OIL 5744", "SHELL OIL 5821")]
+                pool = {-500: rows.copy()}
+                self.assertIsNone(importer.take_match(pool, -500, date.fromisoformat(feed_day), "Shell Oil", "Shell"))
+                self.assertEqual(pool[-500], rows)
+
+    def test_short_one_word_merchant_requires_whole_word_agreement(self):
+        for csv_description, feed_description, payee in (
+                ("SHELL OIL 5744", "Chevron", "Chevron"),
+                ("Seashell Gifts", "Shell", "Shell"),
+                ("Book Shop", "Book Shoppe", "Book Shoppe"),
+                ("SHELL OIL 5744", "Shell Oil", "Chevron")):
+            for reverse in (False, True):
+                with self.subTest(csv_description=csv_description, payee=payee, reverse=reverse):
+                    csv_row = {"date": "2026-12-01", "description": csv_description}
+                    feed_row = {"date": "2026-12-01", "description": feed_description, "merchant_hint": payee}
+                    stored, incoming = (feed_row, csv_row) if reverse else (csv_row, feed_row)
+                    pool = {-500: [stored]}
+                    self.assertIsNone(importer.take_match(pool, -500, date(2026, 12, 1),
+                                                         incoming["description"], incoming.get("merchant_hint")))
+                    self.assertEqual(pool[-500], [stored])
+
+    def test_generic_transfer_fallback_does_not_choose_between_candidates(self):
+        rows = [{"date": "2026-12-01", "description": description} for description in (
+            "ONLINE TRANSFER TO SAV XXXXXX1234 REF #IB0ABC",
+            "ONLINE TRANSFER TO SAV XXXXXX5678 REF #IB1DEF")]
+        pool = {-500: rows.copy()}
+        self.assertIsNone(importer.take_match(pool, -500, date(2026, 12, 1), "Online Transfer to Savings"))
+        self.assertEqual(pool[-500], rows)
+
+    def test_unique_generic_transfer_accepts_compatible_destination_hints(self):
+        for csv_hint, feed_hint in (("Savings 1234", "Savings"),
+                                    ("Savings", "TRANSFER TO SAVINGS XXXXXX1234"),
+                                    ("TRANSFER 1234", "1234")):
+            for reverse in (False, True):
+                with self.subTest(csv_hint=csv_hint, feed_hint=feed_hint, reverse=reverse):
+                    csv_row = {"date": "2026-12-01", "merchant_hint": csv_hint,
+                               "description": "ONLINE TRANSFER TO SAV XXXXXX1234 REF #IB0ABC"}
+                    feed_row = {"date": "2026-12-01", "description": "Online Transfer to Savings",
+                                "merchant_hint": feed_hint}
+                    stored, incoming = (feed_row, csv_row) if reverse else (csv_row, feed_row)
+                    pool = {-500: [stored]}
+                    self.assertIs(importer.take_match(pool, -500, date(2026, 12, 1),
+                                                      incoming["description"], incoming["merchant_hint"]), stored)
+                    self.assertEqual(pool[-500], [])
+
+    def test_generic_transfer_payee_account_digits_are_not_opaque(self):
+        for hint in ("TRANSFER 5678", "ONLINE TRANSFER #5678", "5678", "XXXXXX5678"):
+            for reverse in (False, True):
+                with self.subTest(hint=hint, reverse=reverse):
+                    csv_row = {"date": "2026-12-01", "description": "ONLINE TRANSFER TO SAV XXXXXX1234 REF #IB0ABC"}
+                    feed_row = {"date": "2026-12-01", "description": "Online Transfer to Savings", "merchant_hint": hint}
+                    stored, incoming = (feed_row, csv_row) if reverse else (csv_row, feed_row)
+                    pool = {-500: [stored]}
+                    self.assertIsNone(importer.take_match(pool, -500, date(2026, 12, 1),
+                                                         incoming["description"], incoming.get("merchant_hint")))
+                    self.assertEqual(pool[-500], [stored])
+
+    def test_opaque_transfer_does_not_bypass_same_day_requirement(self):
+        for reverse in (False, True):
+            with self.subTest(reverse=reverse):
+                first = {"date": "2026-12-01", "description": "TRANSFER"}
+                second = {"date": "2026-12-03", "description": "Online Transfer to Savings"}
+                stored, incoming = (second, first) if reverse else (first, second)
+                pool = {-500: [stored]}
+                self.assertIsNone(importer.take_match(pool, -500, date.fromisoformat(incoming["date"]),
+                                                     incoming["description"]))
+                self.assertEqual(pool[-500], [stored])
+
+    def test_generic_transfer_fallback_requires_same_day_and_no_conflicting_details(self):
+        pairs = (
+            ("ONLINE TRANSFER TO SAV XXXXXX1234 REF #IB0ABC", "Online Transfer to Savings", "2026-12-02"),
+            ("ONLINE TRANSFER TO SAV XXXXXX1234 REF #IB0ABC", "Online Transfer from Savings", "2026-12-01"),
+            ("ONLINE TRANSFER TO SAV XXXXXX1234 REF #IB0ABC", "Online Transfer to Checking", "2026-12-01"),
+            ("ONLINE TRANSFER TO SAV XXXXXX1234 REF #IB0ABC", "Online Transfer to Savings XXXXXX5678", "2026-12-01"),
+            ("Online Transfer to Morgan Carter", "Online Transfer to Morgan Jones", "2026-12-01"),
+        )
+        for left, right, right_day in pairs:
+            for reverse in (False, True):
+                with self.subTest(left=left, right=right, right_day=right_day, reverse=reverse):
+                    left_row = {"date": "2026-12-01", "description": left}
+                    right_row = {"date": right_day, "description": right}
+                    stored, incoming = (right_row, left_row) if reverse else (left_row, right_row)
+                    pool = {-500: [stored]}
+                    self.assertIsNone(importer.take_match(pool, -500, date.fromisoformat(incoming["date"]), incoming["description"]))
+                    self.assertEqual(pool[-500], [stored])
+
+    def test_shortened_peer_recipients_stay_separate_on_the_same_day(self):
+        for left, right in (("Zelle to Morgan Carter", "Zelle to Morgan"),
+                            ("Venmo to Morgan Carter", "Venmo to Morgan Jones"),
+                            ("Cash App Morgan Carter", "Cash App Morgan")):
+            for reverse in (False, True):
+                with self.subTest(left=left, right=right, reverse=reverse):
+                    stored, incoming = (right, left) if reverse else (left, right)
+                    pool = {-500: [{"date": "2026-12-01", "description": stored}]}
+                    self.assertIsNone(importer.take_match(pool, -500, date(2026, 12, 1), incoming))
+
+    def test_peer_payment_hints_cannot_hide_conflicting_or_shortened_recipients(self):
+        for feed_description in ("Zelle to Morgan Jones", "Zelle to Morgan"):
+            for feed_day in ("2026-12-01", "2026-12-03"):
+                for reverse in (False, True):
+                    with self.subTest(feed_description=feed_description, feed_day=feed_day, reverse=reverse):
+                        csv_row = {"date": "2026-12-01", "description": "Zelle to Morgan Carter", "merchant_hint": "Morgan Carter"}
+                        feed_row = {"date": feed_day, "description": feed_description, "merchant_hint": "Morgan"}
+                        stored, incoming = (feed_row, csv_row) if reverse else (csv_row, feed_row)
+                        pool = {-500: [stored]}
+                        self.assertIsNone(importer.take_match(pool, -500, date.fromisoformat(incoming["date"]),
+                                                             incoming["description"], incoming["merchant_hint"]))
+                        self.assertEqual(pool[-500], [stored])
+
+    def test_generic_transfer_hints_cannot_hide_destination_conflicts(self):
+        for csv_hint, feed_hint in (("Savings 1234", "Checking 5678"), (None, "Jordan")):
+            for reverse in (False, True):
+                with self.subTest(csv_hint=csv_hint, feed_hint=feed_hint, reverse=reverse):
+                    csv_row = {"date": "2026-12-01", "description": "ONLINE TRANSFER TO SAV XXXXXX1234 REF #IB0ABC",
+                               "merchant_hint": csv_hint}
+                    feed_row = {"date": "2026-12-01", "description": "Online Transfer to Savings", "merchant_hint": feed_hint}
+                    stored, incoming = (feed_row, csv_row) if reverse else (csv_row, feed_row)
+                    pool = {-500: [stored]}
+                    self.assertIsNone(importer.take_match(pool, -500, date(2026, 12, 1),
+                                                         incoming["description"], incoming["merchant_hint"]))
+                    self.assertEqual(pool[-500], [stored])
+
+    def test_unique_short_merchant_matches_when_both_sources_have_agreeing_hints(self):
+        for feed_day in ("2026-12-01", "2026-12-03"):
+            for reverse in (False, True):
+                with self.subTest(feed_day=feed_day, reverse=reverse):
+                    csv_row = {"date": "2026-12-01", "description": "PURCHASE AUTHORIZED ON 12/01 SHELL OIL 5744 SPRINGFIELD IL",
+                               "merchant_hint": "Shell Oil"}
+                    feed_row = {"date": feed_day, "description": "Shell Oil", "merchant_hint": "Shell"}
+                    stored, incoming = (feed_row, csv_row) if reverse else (csv_row, feed_row)
+                    pool = {-500: [stored]}
+                    self.assertIs(importer.take_match(pool, -500, date.fromisoformat(incoming["date"]),
+                                                      incoming["description"], incoming["merchant_hint"]), stored)
+                    self.assertEqual(pool[-500], [])
+
     def test_lowercase_merchant_hints_are_not_opaque(self):
         self.csv([RawTxn("2026-12-01", "POS PURCHASE", -500, merchant_hint="coffee shop")])
         other = {**bank_tx("parking", "2026-12-03", "POS TRANSACTION"), "payee": "parking garage"}
@@ -404,27 +543,31 @@ class ReconstructedReviewOverlap(unittest.TestCase):
         ("2026-12-01", "Apartment Rent", "2026-12-01", "APARTMENT RENT", 25088),
     ]
 
-    def exercise_overlap(self, *, csv_first, legacy):
+    def exercise_overlap(self, *, csv_first, legacy, pairs=None, payees=None, account_type="credit"):
+        pairs = self.PAIRS if pairs is None else pairs
+        payees = payees or {}
+        expected_count = len(pairs)
+        expected_outflow = sum(pair[-1] for pair in pairs)
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             cfg, inbox = root / "config", root / "inbox" / "Card"
             cfg.mkdir()
             inbox.mkdir(parents=True)
             (cfg / "accounts.json").write_text(json.dumps({"accounts": [
-                {"id": "a", "name": "Example Card", "type": "credit", "folder": "Card", "amount_sign": 1}]}))
+                {"id": "a", "name": "Example Account", "type": account_type, "folder": "Card", "amount_sign": 1}]}))
             (cfg / "cards.json").write_text('{"cards": []}')
             (cfg / "balances.json").write_text('{"accounts": {}}')
             simplefin.save_map(cfg, {"remote-a": {"account": "a", "amount_sign": 1}})
             statement = "Date,Description,Amount\n" + "".join(
                 f"{csv_day},{csv_desc},-{cents // 100}.{cents % 100:02d}\n"
-                for csv_day, csv_desc, _, _, cents in self.PAIRS)
+                for csv_day, csv_desc, _, _, cents in pairs)
             (inbox / "statement.csv").write_text(statement, encoding="utf-8")
             payload = {"accounts": [{"id": "remote-a", "name": "Example Card", "currency": "USD",
                         "org": {"name": "Example Bank", "domain": "example.test"},
                         "balance": "0", "available-balance": "0", "transactions": [
                             {"id": f"txn-{index}", "posted": int(datetime.fromisoformat(feed_day).replace(tzinfo=timezone.utc).timestamp()),
-                             "description": feed_desc, "amount": f"-{cents // 100}.{cents % 100:02d}"}
-                            for index, (_, _, feed_day, feed_desc, cents) in enumerate(self.PAIRS)]}]}
+                             "description": feed_desc, "payee": payees.get(index), "amount": f"-{cents // 100}.{cents % 100:02d}"}
+                            for index, (_, _, feed_day, feed_desc, cents) in enumerate(pairs)]}]}
             path = root / "test.db"
             conn = db.connect(path)
             try:
@@ -439,11 +582,11 @@ class ReconstructedReviewOverlap(unittest.TestCase):
 
                 first = import_csv if csv_first else sync_feed
                 second = sync_feed if csv_first else import_csv
-                self.assertEqual(first()["added"], 10)
+                self.assertEqual(first()["added"], expected_count)
                 if legacy:
                     # Reconstruct main's pre-provenance schema and provider uid format.
                     if not csv_first:
-                        for index, (_, _, _, feed_description, _) in enumerate(self.PAIRS):
+                        for index, (_, _, _, feed_description, _) in enumerate(pairs):
                             uid = hashlib.sha1(f"sfin|remote-a|txn-{index}".encode()).hexdigest()
                             conn.execute("UPDATE transactions SET uid = ? WHERE description = ?", (uid, feed_description))
                     conn.execute("DROP TABLE source_matches")
@@ -453,19 +596,25 @@ class ReconstructedReviewOverlap(unittest.TestCase):
                     conn = db.connect(path)
                 self.assertEqual(second()["added"], 0)
                 self.assertEqual(conn.execute("SELECT COUNT(*), -SUM(amount_cents) FROM transactions").fetchone()[:],
-                                 (10, 108204))
+                                 (expected_count, expected_outflow))
                 # Force another local processing pass, independent of file/request throttling.
                 conn.execute("DELETE FROM imports")
                 conn.execute("DELETE FROM meta WHERE key = 'simplefin_last_sync'")
                 self.assertEqual(import_csv()["added"], 0)
                 self.assertEqual(sync_feed()["added"], 0)
                 self.assertEqual(conn.execute("SELECT COUNT(*), -SUM(amount_cents) FROM transactions").fetchone()[:],
-                                 (10, 108204))
+                                 (expected_count, expected_outflow))
                 expected = {(csv_description if csv_first else feed_description): -cents
-                            for _, csv_description, _, feed_description, cents in self.PAIRS}
+                            for _, csv_description, _, feed_description, cents in pairs}
                 self.assertEqual(dict(conn.execute("SELECT description, amount_cents FROM transactions")), expected)
                 sources = conn.execute("SELECT source_type, COUNT(DISTINCT transaction_id) FROM transaction_sources GROUP BY source_type").fetchall()
-                self.assertEqual([tuple(row) for row in sources], [("csv", 10), ("simplefin", 10)])
+                self.assertEqual([tuple(row) for row in sources], [("csv", expected_count), ("simplefin", expected_count)])
+                self.assertEqual(conn.execute("SELECT COUNT(DISTINCT bank_source_uid) FROM source_matches").fetchone()[0], expected_count)
+                self.assertEqual(conn.execute(
+                    "SELECT COUNT(*) FROM source_matches m "
+                    "JOIN transaction_sources bank ON bank.source_uid = m.bank_source_uid "
+                    "JOIN transaction_sources csv ON csv.source_uid = m.csv_source_uid "
+                    "WHERE bank.transaction_id != csv.transaction_id").fetchone()[0], 0)
             finally:
                 conn.close()
 
@@ -480,6 +629,21 @@ class ReconstructedReviewOverlap(unittest.TestCase):
 
     def test_legacy_feed_then_csv_reconstructed_ten_pairs(self):
         self.exercise_overlap(csv_first=False, legacy=True)
+
+    def test_latest_review_short_payee_and_transfer_in_both_orders_and_schemas(self):
+        for feed_day in ("2026-12-01", "2026-12-03"):
+            pairs = self.PAIRS.copy()
+            pairs[1] = ("2026-12-01", "PURCHASE AUTHORIZED ON 12/01 SHELL OIL 5744 SPRINGFIELD IL",
+                        feed_day, "Shell Oil", 4417)
+            pairs[7] = ("2026-12-01", "ONLINE TRANSFER TO SAV XXXXXX1234 REF #IB0ABC",
+                        "2026-12-01", "Online Transfer to Savings", 30000)
+            pairs[9] = (*pairs[9][:-1], 13588)
+            self.assertEqual(sum(pair[-1] for pair in pairs), 108204)
+            for csv_first in (True, False):
+                for legacy in (False, True):
+                    with self.subTest(feed_day=feed_day, csv_first=csv_first, legacy=legacy):
+                        self.exercise_overlap(csv_first=csv_first, legacy=legacy, pairs=pairs,
+                                              payees={1: "Shell"}, account_type="bank")
 
 
 class BalanceRemapSafety(unittest.TestCase):

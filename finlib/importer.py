@@ -58,6 +58,52 @@ def _identity_prefix(left: str, right: str) -> bool:
     return (len(shorter) >= 2 or len(shorter[0]) >= 8) and longer[:len(shorter)] == shorter
 
 
+def _identity_words_agree(left: str, right: str) -> bool:
+    """Whole merchant words can support a unique match, even a short payee."""
+    if {left, right} & {"unknown", "transfer", "card-payment"}:
+        return False
+    peers = ("zelle", "venmo", "cash-app", "cashapp", "apple-cash")
+    if any(key == peer or key.startswith(peer + "-") for key in (left, right) for peer in peers):
+        return False  # never shorten a peer-payment recipient
+    left_words, right_words = set(left.split("-")), set(right.split("-"))
+    return left_words <= right_words or right_words <= left_words
+
+
+def _generic_transfers_agree(left: str, right: str, *hints: str | None) -> bool:
+    """Compare generic transfer routes without erasing a named destination."""
+    def details(text):
+        text = re.sub(r"\bSAV\b", "SAVINGS", text)
+        text = re.sub(r"\bCHK\b", "CHECKING", text)
+        return re.fullmatch(
+            r"(?:(?:ONLINE|INTERNAL|RECURRING) )?(?:TRANSFER|XFER)"
+            r"(?: (TO|FROM))?(?: (SAVINGS|CHECKING))?"
+            r"(?: (?:ACCOUNT|ACCT))?(?: [#X*]*([0-9]{4,}))?", text)
+    routes = [details(text) for text in (left, right)]
+    for hint in hints:
+        if not hint:
+            continue
+        text = _matching_description(hint)
+        if (re.match(r"^(?:TO|FROM|SAV|SAVINGS|CHK|CHECKING|ACCOUNT|ACCT)\b", text)
+                or re.fullmatch(r"[#X*]*[0-9]{4,}", text)):
+            text = "TRANSFER " + text
+        route = details(text)
+        # A generic label may still carry meaningful account digits.
+        if route is None and _opaque_description(text) and not re.search(r"\d", text):
+            continue
+        routes.append(route)
+    if not all(routes):
+        return False
+    directions = {route[1] for route in routes if route[1]}
+    destinations = {route[2] for route in routes if route[2]}
+    if len(directions) > 1 or len(destinations) > 1:
+        return False
+    # A feed may omit the account suffix or show fewer digits, but a different
+    # visible suffix is a contradiction, even when both say "Savings".
+    accounts = [route[3] for route in routes if route[3]]
+    longest = max(accounts, key=len, default="")
+    return all(longest.endswith(account) for account in accounts)
+
+
 def _opaque_description(text: str) -> bool:
     words = set(re.findall(r"[A-Z]+", text.upper()))
     generic = {"UNKNOWN", "NO", "DESCRIPTION", "MERCHANT", "POS", "ACH", "CARD", "DEBIT", "CREDIT",
@@ -90,7 +136,7 @@ def take_match(pool: dict[int, list[dict]], amount_cents: int, d: date,
         hints_conflict = bool(merchant_hint and row.get("merchant_hint") and
                               not _opaque_description(merchant_hint) and not _opaque_description(row["merchant_hint"]) and
                               key != other_key and not _identity_prefix(key, other_key))
-        nearby.append((row, other_key, other_opaque, hints_conflict))
+        nearby.append((row, other_key, other_opaque, hints_conflict, other_description, distance))
         if hints_conflict:
             continue
         # Broad category labels such as Transfer must never equate unrelated payees.
@@ -112,8 +158,16 @@ def take_match(pool: dict[int, list[dict]], amount_cents: int, d: date,
         # identity agrees, or one source has no identifying merchant words at all.
         # Two different named merchants must never be paired just by amount.
         if len(nearby) == 1:
-            row, other_key, other_opaque, hints_conflict = nearby[0]
-            if not hints_conflict and (_identity_prefix(key, other_key) or opaque or other_opaque):
+            row, other_key, other_opaque, hints_conflict, other_description, distance = nearby[0]
+            peer_payment = any(re.match(r"^(?:ZELLE|VENMO|CASH ?APP|APPLE CASH)\b", text)
+                               for text in (description, other_description))
+            names_agree = not (opaque or other_opaque or peer_payment) and _identity_words_agree(key, other_key)
+            if key == other_key == "transfer":
+                compatible = distance == 0 and _generic_transfers_agree(
+                    description, other_description, merchant_hint, row.get("merchant_hint"))
+            else:
+                compatible = names_agree or opaque or other_opaque
+            if compatible and (not hints_conflict or names_agree):
                 candidates.remove(row)
                 return row
         return None

@@ -87,7 +87,7 @@ After that:
 
 What a sync does:
 
-- Adds transactions using the bank's account and transaction identifiers. CSV/feed overlap allows up to four days of posting-date drift and normalizes trailing confirmation/reference numbers. A shortened merchant name with date drift, or a source with no merchant identity, can match only one candidate of the same account and amount in that window. Different named merchants or recipients remain separate, and the match is remembered so a later charge cannot reuse it. Ambiguous matches are kept as separate rows for review rather than discarded.
+- Adds transactions using the bank's account and transaction identifiers. CSV/feed overlap allows up to four days of posting-date drift and normalizes trailing confirmation/reference numbers. A shortened merchant name with date drift, or a source with no merchant identity, can match only one candidate of the same account and amount in that window. A short payee such as `Shell` can agree with `Shell Oil` through whole merchant words. Generic transfers can match a single candidate on the same day when their direction, destination and visible account digits do not conflict. Different named merchants or peer-payment recipients remain separate, and the match is remembered so a later charge cannot reuse it. Ambiguous matches are kept as separate rows for review rather than discarded.
 - Updates bank balances in `config/balances.json`, and the balance of each card that is listed in `config/cards.json`.
 - Shows any message SimpleFIN returns, such as a bank that needs you to sign in again on SimpleFIN's site.
 
