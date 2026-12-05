@@ -156,7 +156,9 @@ def build(conn, demo: bool = False, config_dir: Path | None = None) -> dict:
         money_health["first_name"] = first_name
         money_health["tracked_accounts"] = tracked_accounts
         warnings += config.balance_warnings(balances, tracked_accounts, datetime.now())
-        warnings += [message for ident, message in balances.get("remap_warnings", {}).items() if ident in tracked_ids]
+        warnings += config.remap_warnings(
+            {ident: message for ident, message in balances.get("remap_warnings", {}).items() if ident in tracked_ids},
+            tracked_accounts)
         configured_cards = {c["account_id"] for c in cards_cfg}
         warnings += [f"{a['name']}: card settings are missing; debt and payment estimates are incomplete."
                      for a in tracked_accounts if a["type"] == "credit" and a["id"] not in configured_cards]

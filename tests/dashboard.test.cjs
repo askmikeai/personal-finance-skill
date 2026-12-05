@@ -111,8 +111,33 @@ async function run() {
     await page.getByRole("tab", { name: "Today", exact: true }).click();
     assert.equal(await page.getByText("Synthetic missing card statement", { exact: false }).count(), 1,
       "a warning displayed in the global banner must not be repeated in the Today bank notice");
+
+    // App notices stay distinct from provider errors, and unsupported balances never become dollars.
+    data.connection = { ...data.connection, available: true, connected: true, needs_matching: 0,
+      stale: false, last_sync: new Date().toISOString(),
+      messages: [{ source: "app", code: "account.currency", msg: "Synthetic euro savings: EUR is not supported; skipped." }],
+      accounts: [{ id: "synthetic-euro", name: "Synthetic euro savings", org: "Synthetic bank",
+        account: "chk", currency: "EUR", balance_cents: 12345 }] };
+    await page.reload();
+    await page.getByRole("tab", { name: "Today", exact: true }).click();
+    assert.match(await page.locator("#bank-alert").innerText(), /Dashboard notice: Synthetic euro savings/);
+    assert.doesNotMatch(await page.locator("#bank-alert").innerText(), /SimpleFIN says/);
+    await page.locator("#settings-btn").click();
+    assert.match(await page.locator("#bank-card").innerText(), /Dashboard notice/);
+    assert.match(await page.locator("#bank-card").innerText(), /0 accounts syncing/);
+    assert.equal(await page.getByRole("link", { name: /^Fix it in SimpleFIN/ }).count(), 0);
+    await page.getByRole("button", { name: "Manage accounts", exact: true }).click();
+    assert.match(await page.locator("#bank-card").innerText(), /EUR · not supported/);
+    assert.doesNotMatch(await page.locator("#bank-card").innerText(), /\$123\.45/);
+
+    data.connection.messages = [{ source: "simplefin", code: "con.auth", msg: "Synthetic bank needs a sign-in." }];
+    await page.reload();
+    assert.match(await page.locator("#bank-card").innerText(), /SimpleFIN says/);
+    assert.equal(await page.getByRole("link", { name: /^Fix it in SimpleFIN/ }).count(), 1);
+    await page.getByRole("tab", { name: "Today", exact: true }).click();
+    assert.match(await page.locator("#bank-alert").innerText(), /SimpleFIN says: Synthetic bank needs a sign-in/);
     assert.deepEqual(errors, [], "the dashboard must not throw browser exceptions");
-    console.log("Browser regressions passed: drafts, focus, failed saves, configuration recovery, warnings, reserves.");
+    console.log("Browser regressions passed: drafts, focus, failed saves, configuration recovery, warnings, reserves, sync notices, currencies.");
   } finally {
     if (browser) await browser.close();
     lines.close();

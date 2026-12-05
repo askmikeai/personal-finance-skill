@@ -95,7 +95,7 @@ def cmd_connect(args) -> None:
         sys.exit(str(e))
     print(f"Connected. SimpleFIN shows {out['accounts']} accounts. Open the dashboard to match them to yours, then sync.")
     for m in out["messages"]:
-        print("SimpleFIN says:", m["msg"])
+        print("WARNING:" if m.get("source") == "app" else "SimpleFIN says:", m["msg"])
 
 
 def cmd_sync(args) -> None:
@@ -115,7 +115,7 @@ def cmd_sync(args) -> None:
     if out["unmatched"]:
         print(f"{out['unmatched']} bank accounts still need matching in the dashboard.")
     for m in out["messages"]:
-        print("SimpleFIN says:", m["msg"])
+        print("WARNING:" if m.get("source") == "app" else "SimpleFIN says:", m["msg"])
 
 
 def cmd_brief(args) -> None:

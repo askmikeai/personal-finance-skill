@@ -390,7 +390,7 @@
     const quality = state.data.health.data_quality;
     const problem = !c || !c.available ? "" : !c.connected ? "Your banks aren't connected, so balances only change when you type them in."
       : c.needs_matching ? `${plural(c.needs_matching, "bank account")} from SimpleFIN ${c.needs_matching === 1 ? "needs" : "need"} matching.`
-      : c.messages.length ? `SimpleFIN says: ${c.messages[0].msg}`
+      : c.messages.length ? `${bankMessageLabel(c.messages[0])}: ${c.messages[0].msg}`
       : "";
     const warnings = [...(quality && quality.warnings || state.data.health.warnings || []),
       ...(!quality && state.data.health.projection && state.data.health.projection.warnings || [])];
@@ -734,6 +734,8 @@
 
   const fmtWhen = iso => iso ? new Date(iso).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) : "never";
   const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+  const bankMessageLabel = message => message.source === "app" ? "Dashboard notice" : "SimpleFIN says";
+  const supportedBankCurrency = account => (account.currency ?? "USD") === "USD";
 
   function bankNote(text, isError) { state.bank.note = text; state.bank.noteIsError = !!isError; }
 
@@ -763,7 +765,8 @@
       sel.value = state.matchEdits[a.id] || a.account || a.suggested || "skip";
       sel.addEventListener("change", () => { state.matchEdits[a.id] = sel.value; });
       selects.set(a.id, sel);
-      const bal = a.balance_cents == null ? "—" : (a.balance_cents < 0 ? "−" : "") + money(Math.abs(a.balance_cents));
+      const bal = !supportedBankCurrency(a) ? `${a.currency || "Unknown currency"} · not supported`
+        : a.balance_cents == null ? "—" : (a.balance_cents < 0 ? "−" : "") + money(Math.abs(a.balance_cents));
       return el("tr", {}, el("td", { class: "name-cell" }, el("span", { text: a.name }), el("span", { class: "desc", text: a.org })),
         el("td", { class: "num", text: bal }), el("td", {}, sel));
     });
@@ -838,8 +841,8 @@
       return;
     }
 
-    const warnings = c.messages.map(m => el("p", { class: "bank-msg" }, statusBadge("warning", "SimpleFIN says"), " " + m.msg));
-    const needsFix = c.messages.some(m => /^(con|act)\b|^gen\.auth/.test(m.code || ""));
+    const warnings = c.messages.map(m => el("p", { class: "bank-msg" }, statusBadge("warning", bankMessageLabel(m)), " " + m.msg));
+    const needsFix = c.messages.some(m => m.source !== "app" && /^(con|act)\b|^gen\.auth/.test(m.code || ""));
     if (c.needs_matching || state.bank.manage) {
       const really = state.bank.confirmDisconnect;
       setKids(box, 
@@ -860,7 +863,7 @@
       return;
     }
 
-    const matched = c.accounts.filter(a => a.account && a.account !== "skip").length;
+    const matched = c.accounts.filter(a => a.account && a.account !== "skip" && supportedBankCurrency(a)).length;
     const sync = el("button", { class: "btn", text: state.bank.busy ? "Syncing…" : "Sync now", attrs: { type: "button" }, on: { click: () => syncNow(false) } });
     sync.disabled = state.bank.busy;
     setKids(box, 

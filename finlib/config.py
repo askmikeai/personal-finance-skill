@@ -239,6 +239,13 @@ def validate(filename: str, value) -> list[str]:
     return warnings
 
 
+def remap_warnings(saved: dict[str, str], accounts: list[dict]) -> list[str]:
+    """Use current account names, including for warnings saved by older versions."""
+    names = {a["id"]: a.get("name") or "Previously matched account" for a in accounts}
+    return [f"{names.get(ident, 'Previously matched account')}: {message.removeprefix(ident + ':').lstrip()}"
+            for ident, message in saved.items()]
+
+
 def balance_warnings(balances: dict, accounts: list[dict], now: datetime) -> list[str]:
     """Warnings are per bank account; a recent fetch does not make an old balance fresh."""
     warnings = []

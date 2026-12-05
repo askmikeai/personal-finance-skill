@@ -166,9 +166,9 @@ class ConfigurationValidity(unittest.TestCase):
 
     def test_mapping_warning_remains_visible_without_a_live_connection(self):
         self.write("balances.json", {"accounts": {"bank": 500}, "as_of": "2026-12-03",
-                   "remap_warnings": {"bank": "Checking balance needs reconfirmation after remapping."}})
+                   "remap_warnings": {"bank": "bank: balance needs reconfirmation after remapping."}})
         data = report.build(self.conn, config_dir=self.cfg)
-        self.assertIn("Checking balance needs reconfirmation after remapping.",
+        self.assertIn("Checking: balance needs reconfirmation after remapping.",
                       data["health"]["data_quality"]["warnings"])
         text = brief.render(data, {"connected": False}, [], None, date(2026, 12, 3), datetime(2026, 12, 3, 9))
         self.assertIn("reconfirmation after remapping", text)

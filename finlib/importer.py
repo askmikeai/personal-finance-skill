@@ -253,14 +253,20 @@ def remember_corrected_csv_identity(conn, transaction_id: int) -> None:
                      (source_uid, transaction_id))
 
 
-def recategorize(conn, rules_path: str | Path) -> None:
-    """Re-run every rule over every transaction, so rule changes apply to old rows too."""
+def recategorize(conn, rules_path: str | Path, *, account_ids: set[str] | None = None) -> None:
+    """Apply rules to stored rows, optionally limiting a sync to imported accounts."""
+    if account_ids is not None and not account_ids:
+        return
     rules = load_user_rules(rules_path)
     overrides = {r["merchant_key"]: r["category"] for r in conn.execute("SELECT merchant_key, category FROM merchant_rules")}
     types = {r["id"]: r["type"] for r in conn.execute("SELECT id, type FROM accounts")}
     updates = []
-    for r in conn.execute("SELECT id, account_id, description, amount_cents, bank_category, bank_type, "
-                          "merchant_hint, hint_kind FROM transactions"):
+    sql = ("SELECT id, account_id, description, amount_cents, bank_category, bank_type, "
+           "merchant_hint, hint_kind FROM transactions")
+    params = sorted(account_ids) if account_ids is not None else []
+    if account_ids is not None:
+        sql += " WHERE account_id IN (" + ",".join("?" for _ in params) + ")"
+    for r in conn.execute(sql, params):
         merchant, key, category, kind = classify(
             r["description"], r["amount_cents"], r["account_id"], types.get(r["account_id"], "bank"),
             bank_category=r["bank_category"], bank_type=r["bank_type"], merchant_hint=r["merchant_hint"],

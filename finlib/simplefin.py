@@ -271,10 +271,10 @@ def normalize(payload: dict) -> tuple[list[dict], list[dict]]:
     counts = Counter(a["id"] for a in accounts)
     for a in accounts:
         a["id_is_unique"] = counts[a["id"]] == 1
-    messages = [{"code": _clean(e.get("code"), 40), "msg": _clean(e.get("msg"))}
+    messages = [{"source": "simplefin", "code": _clean(e.get("code"), 40), "msg": _clean(e.get("msg"))}
                 for e in payload.get("errlist") or [] if isinstance(e, dict) and e.get("msg")]
     if not messages:
-        messages = [{"code": "", "msg": _clean(e)} for e in payload.get("errors") or [] if e]
+        messages = [{"source": "simplefin", "code": "", "msg": _clean(e)} for e in payload.get("errors") or [] if e]
     seen, unique = set(), []
     for m in messages:
         if m["msg"] and m["msg"] not in seen:
@@ -308,8 +308,30 @@ def _prepare_mapping(mapping: dict, accounts: list[dict], guesses: dict) -> None
 def _check_currency(account: dict) -> None:
     currency = account.get("currency", "USD")
     if currency != "USD":
-        raise SimpleFinError(f"{account.get('name') or 'An account'} uses {currency or 'an unspecified currency'}. "
+        raise SimpleFinError(f"{account.get('name') or 'An account'} uses {_currency_label(currency)}. "
                              "Only USD accounts are supported; choose Don't import for this account.")
+
+
+def _currency_label(currency: str) -> str:
+    if re.fullmatch(r"[A-Z]{3}", currency or ""):
+        return currency
+    return "an unsupported currency" if currency else "an unspecified currency"
+
+
+def _currency_messages(accounts: list[dict], mapping: dict, mine: dict) -> list[dict]:
+    """Current mapped accounts we cannot import; don't retain notices after unmapping."""
+    messages = []
+    for account in accounts:
+        target = mapping.get(_identity(account), mapping.get(account["id"], {})).get("account")
+        currency = account.get("currency", "USD")
+        if target not in mine or currency == "USD":
+            continue
+        name = mine[target].get("name") or account.get("name") or "An account"
+        messages.append({"source": "app", "code": "account.currency",
+                         "msg": f"{name} uses {_currency_label(currency)} and was not imported. "
+                                "Only USD accounts are supported. Its saved balance and transactions were not updated; "
+                                "choose Don't import for this account in Settings."})
+    return messages
 
 
 # ------------------------------------------------------------------ matching SimpleFIN accounts to yours
@@ -519,7 +541,7 @@ def _invalidate_previous_balances(balances: dict, cards: dict, pairs: list[tuple
             continue
         identity = _identity(sf)
         origin = sources.get(previous) or {}
-        message = (f"{previous}: the saved balance may belong to the bank account that was rematched. "
+        message = ("The saved balance may belong to the bank account that was rematched. "
                    "Confirm a current balance in Settings before relying on account totals.")
         if previous in balances.get("accounts", {}):
             if origin.get("source") == "SimpleFIN" and origin.get("identity") == identity:
@@ -536,15 +558,17 @@ def _invalidate_previous_balances(balances: dict, cards: dict, pairs: list[tuple
             if card.get("balance_source") == "SimpleFIN" and card.get("balance_identity") == identity:
                 card.update(balance=None, as_of=None, balance_as_of_time=None, balance_reconfirmation_required=True)
                 card.pop("balance_identity", None)
-                warnings[previous] = (f"{previous}: the previous synced card balance belonged to the rematched account and was cleared. "
+                warnings[previous] = ("The previous synced card balance belonged to the rematched account and was cleared. "
                                       "This card's balance is unknown; reconnect it correctly or verify its balance before relying on debt totals.")
             elif not card.get("balance_identity") and card.get("balance_source") != "you":
                 warnings[previous] = message
 
 
 def _remap_messages(config_dir: Path) -> list[dict]:
+    from .config import remap_warnings
     balances = _read_json(Path(config_dir) / "balances.json", {})
-    return [{"code": "account.remap", "msg": message} for message in (balances.get("remap_warnings") or {}).values()]
+    return [{"source": "app", "code": "account.remap", "msg": message}
+            for message in remap_warnings(balances.get("remap_warnings") or {}, my_accounts(config_dir))]
 
 
 def _apply_balances(config_dir: Path, pairs: list[tuple[dict, dict, dict]], today: date) -> None:
@@ -625,14 +649,15 @@ def refresh_accounts(data_dir: Path, config_dir: Path, fetcher=fetch) -> dict:
     guesses = suggest(accounts, my_accounts(config_dir), _skip_digits(config_dir))
     _prepare_mapping(mapping, accounts, guesses)
     save_map(config_dir, mapping)
-    return {"accounts": len(accounts), "messages": messages}
+    mine = {a["id"]: a for a in my_accounts(config_dir)}
+    return {"accounts": len(accounts), "messages": messages + _currency_messages(accounts, mapping, mine)}
 
 
 def _skip_digits(config_dir: Path) -> tuple[str, ...]:
     return tuple(_read_json(Path(config_dir) / "profile.json", {}).get("never_import_last4", []))
 
 
-def _save_snapshot(data_dir: Path, accounts: list[dict], messages: list[str]) -> None:
+def _save_snapshot(data_dir: Path, accounts: list[dict], messages: list[dict]) -> None:
     _write_json(Path(data_dir) / SNAPSHOT_FILE, {
         "fetched_at": db.now_iso(), "messages": messages,
         "accounts": [{k: v for k, v in a.items() if k != "transactions"} | {"transactions": len(a["transactions"])} for a in accounts]})
@@ -674,10 +699,7 @@ def sync(conn, data_dir: Path, config_dir: Path, rules_path: Path, *, force: boo
     mine = {a["id"]: a for a in my_accounts(config_dir)}
     guesses = suggest(accounts, list(mine.values()), _skip_digits(config_dir))
     _prepare_mapping(mapping, accounts, guesses)
-    # Validate the whole mapped batch before any ledger or balance changes.
-    for a in accounts:
-        if mapping[_identity(a)].get("account") in mine:
-            _check_currency(a)
+    currency_messages = _currency_messages(accounts, mapping, mine)
     results, pairs, unmatched = [], [], 0
     for a in accounts:
         entry = mapping[_identity(a)]
@@ -686,6 +708,10 @@ def sync(conn, data_dir: Path, config_dir: Path, rules_path: Path, *, force: boo
             unmatched += 1
             continue
         if target == "skip" or target not in mine:
+            continue
+        # Unsupported amounts must never enter the USD ledger or update its
+        # balances/provenance, but other accounts can still sync normally.
+        if a.get("currency", "USD") != "USD":
             continue
         conn.execute("INSERT OR IGNORE INTO accounts(id, name, institution, type, folder) VALUES(?, ?, ?, ?, ?)",
                      (target, mine[target]["name"], mine[target].get("institution", ""), mine[target]["type"], mine[target].get("folder")))
@@ -696,13 +722,14 @@ def sync(conn, data_dir: Path, config_dir: Path, rules_path: Path, *, force: boo
     if pairs:
         _apply_balances(config_dir, pairs, today)
         save_map(config_dir, mapping)
-    recategorize(conn, rules_path)
+    recategorize(conn, rules_path, account_ids={mine["id"] for _, mine, _ in pairs})
     db.set_meta(conn, "simplefin_last_sync", now.isoformat())
     if pairs:
         db.set_meta(conn, "simplefin_synced_once", "1")
-    messages += _remap_messages(config_dir)
+    messages += currency_messages + _remap_messages(config_dir)
     summary = {"skipped": False, "added": sum(r["added"] for r in results), "already_here": sum(r["already_here"] for r in results),
-               "accounts": len(pairs), "unmatched": unmatched, "messages": messages, "at": now.isoformat()}
+               "accounts": len(pairs), "skipped_accounts": len(currency_messages), "unmatched": unmatched,
+               "messages": messages, "at": now.isoformat()}
     db.set_meta(conn, "simplefin_last_result", json.dumps(summary))
     conn.commit()
     return summary
@@ -715,18 +742,22 @@ def status(conn, data_dir: Path, config_dir: Path) -> dict:
     mapping = load_map(config_dir) if connected else {}
     last = db.get_meta(conn, "simplefin_last_sync")
     result = json.loads(db.get_meta(conn, "simplefin_last_result") or "null")
+    mine = {a["id"]: a for a in my_accounts(config_dir)}
     accounts = []
     for a in snap.get("accounts", []):
         entry = mapping.get(_identity(a), mapping.get(a["id"], {}))
         accounts.append({"id": _choice_id(a), "org": a["org"], "name": a["name"], "balance_cents": a["balance_cents"],
                          "available_cents": a["available_cents"], "balance_date": a["balance_date"],
+                         "currency": a.get("currency", "USD") if re.fullmatch(r"[A-Z]{3}", a.get("currency", "USD")) else "",
                          "account": entry.get("account"), "suggested": entry.get("suggested") or "skip"})
     stale = bool(connected and (not last or datetime.now() - datetime.fromisoformat(last) > AUTO_AFTER))
     return {"connected": connected, "last_sync": last, "stale": stale, "accounts": accounts,
             "needs_matching": sum(1 for a in accounts if a["account"] is None),
-            "messages": [m if isinstance(m, dict) else {"code": "", "msg": str(m)} for m in snap.get("messages", [])] + _remap_messages(config_dir),
+            "messages": [m if isinstance(m, dict) else {"source": "simplefin", "code": "", "msg": str(m)}
+                         for m in snap.get("messages", [])]
+                        + _currency_messages(snap.get("accounts", []), mapping, mine) + _remap_messages(config_dir),
             "last_result": result, "bridge_url": BRIDGE_URL,
-            "choices": [{"id": m["id"], "name": m["name"]} for m in my_accounts(config_dir)]}
+            "choices": [{"id": m["id"], "name": m["name"]} for m in mine.values()]}
 
 
 def set_matches(config_dir: Path, choices: dict[str, str]) -> None:

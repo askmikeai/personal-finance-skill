@@ -591,6 +591,7 @@ class ReconstructedReviewOverlap(unittest.TestCase):
                             conn.execute("UPDATE transactions SET uid = ? WHERE description = ?", (uid, feed_description))
                     conn.execute("DROP TABLE source_matches")
                     conn.execute("DROP TABLE transaction_sources")
+                    conn.execute("DELETE FROM meta WHERE key = ?", (db.PROVENANCE_MIGRATION,))
                     conn.commit()
                     conn.close()
                     conn = db.connect(path)
