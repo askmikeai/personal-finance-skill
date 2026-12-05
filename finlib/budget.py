@@ -15,6 +15,7 @@ from datetime import date, timedelta
 from pathlib import Path
 
 from .categorize import CATEGORY_GROUPS
+from .health import net_cash_events
 
 PERIODS = 3
 FILE = "budget.json"
@@ -42,10 +43,11 @@ def pay_periods(bills: dict, balances: dict, accounts: dict[str, dict], projecti
     'usual_cents' is what it usually adds up to over the same days.
 
     A paycheck the bank already counts in the balance is part of the first stretch's starting money, and money
-    moved between your own accounts is neither in nor out."""
+    moved between your own accounts cancels when both legs are still pending. A lone pending leg must
+    adjust the combined balance until that account's snapshot also includes the move."""
     held = sum(round(v * 100) for k, v in (balances.get("accounts") or {}).items() if accounts.get(k, {}).get("type") == "bank")
-    cash = [e for e in bills["events"] if e.get("affects_cash") and not e.get("in_balance")
-            and not (e["kind"] == "transfer" and e["name"].startswith("Your transfer"))]
+    cash = net_cash_events(bills["events"])
+    obligations = [e for e in bills["events"] if e.get("reserve_cents")]
     start = today.isoformat()
     paydays = sorted({e["date"] for e in cash if e["kind"] == "pay" and e["date"] > start})
     edges = [start] + paydays if paydays else [start, (today + timedelta(days=30)).isoformat()]
@@ -60,11 +62,13 @@ def pay_periods(bills: dict, balances: dict, accounts: dict[str, dict], projecti
         starts_with = held if n == 0 else 0
         money_in = sum(e["amount_cents"] for e in coming)
         money_out = -sum(e["amount_cents"] for e in going)
-        available = starts_with + money_in - money_out
+        reserved = sum(e["reserve_cents"] for e in obligations if a <= e["date"] < b)
+        available = starts_with + money_in - money_out - reserved
         span = [(_d(a) + timedelta(days=k)).isoformat() for k in range(days)]
         periods.append({
             "from": a, "until": b, "last_day": (_d(b) - timedelta(days=1)).isoformat(), "days": days, "current": n == 0,
             "starts_with_cents": starts_with, "in_cents": money_in, "out_cents": money_out,
+            "reserved_cents": reserved,
             "available_cents": available, "per_day_cents": round(available / days) if days else available,
             "usual_cents": sum(usual.get(d, 0) for d in span) if usual else None,
             "items": [{"date": e["date"], "name": e["name"], "kind": e["kind"], "amount_cents": e["amount_cents"],
@@ -76,14 +80,12 @@ def pay_periods(bills: dict, balances: dict, accounts: dict[str, dict], projecti
 
 # ---------------------------------------------------------------- this month against your limits
 
-def load_limits(config_dir: Path | None) -> dict[str, int]:
-    """{category: cents a month} from config/budget.json; a missing or broken file means no limits yet."""
+def load_limits(config_dir: Path | None, warnings: list[str] | None = None) -> dict[str, int]:
+    """{category: cents a month}; a missing file means no limits, a damaged file is an error."""
+    from .config import load_json
     if not config_dir:
         return {}
-    try:
-        raw = json.loads((Path(config_dir) / FILE).read_text()).get("limits") or {}
-    except (OSError, ValueError, AttributeError):
-        return {}
+    raw = load_json(Path(config_dir) / FILE, {}, warnings=warnings).get("limits") or {}
     return {str(k): round(float(v) * 100) for k, v in raw.items()
             if isinstance(v, (int, float)) and not isinstance(v, bool) and 0 <= v <= MAX_LIMIT}
 
@@ -93,10 +95,8 @@ def save_limits(config_dir: Path, changes: dict, known: set[str]) -> dict[str, f
     if not isinstance(changes, dict) or not changes:
         raise ValueError("no limits given")
     path = Path(config_dir) / FILE
-    try:
-        current = json.loads(path.read_text())
-    except (OSError, ValueError):
-        current = {}
+    from .config import load_json, with_saved_notes
+    current = load_json(path, {})
     limits = {k: v for k, v in (current.get("limits") or {}).items() if isinstance(v, (int, float)) and not isinstance(v, bool)}
     for cat, value in changes.items():
         if cat not in known:
@@ -111,7 +111,7 @@ def save_limits(config_dir: Path, changes: dict, known: set[str]) -> dict[str, f
                     "Remove a line to stop tracking that category against a limit.",
            "limits": dict(sorted(limits.items()))}
     tmp = path.with_name(FILE + ".tmp")
-    tmp.write_text(json.dumps(out, indent=2) + "\n")
+    tmp.write_text(json.dumps(with_saved_notes(path, out), indent=2) + "\n", encoding="utf-8")
     tmp.replace(path)
     return out["limits"]
 
@@ -139,6 +139,10 @@ def monthly(txns: list[dict], streams: list[dict], cards: list[dict], accounts: 
     bank = {a for a, row in accounts.items() if row.get("type") == "bank"}
     first = today.replace(day=1)
     lo = _add_months(first, -months).isoformat()
+    observed_start = max(lo, min((t["date"] for t in txns), default=first.isoformat()))
+    observed_days = max(0, (first - _d(observed_start)).days)
+    full_days = (first - _d(lo)).days
+    divisor = months if observed_days >= full_days else observed_days / (365.25 / 12)
     this_month, usual, last = defaultdict(int), defaultdict(int), defaultdict(int)
     last_lo = _add_months(first, -1).isoformat()
     for t in txns:
@@ -156,7 +160,7 @@ def monthly(txns: list[dict], streams: list[dict], cards: list[dict], accounts: 
     days_in_month = calendar.monthrange(today.year, today.month)[1]
     rows = []
     for cat in flexible_categories():
-        avg = max(0, round(usual[cat] / months))
+        avg = max(0, round(usual[cat] / divisor)) if divisor else 0
         spent, limit = this_month[cat], limits.get(cat)
         if not avg and not spent and limit is None:
             continue
@@ -167,11 +171,13 @@ def monthly(txns: list[dict], streams: list[dict], cards: list[dict], accounts: 
 
     live = [s for s in streams if not s["stopped"] and not s["possible"] and s.get("status") not in ("canceled", "ignore")]
     bills = sum(s["per_month_cents"] for s in live if CATEGORY_GROUPS.get(s["category"]) == "Bills")
-    payments = sum((c.get("autopay_cents") or c.get("minimum_cents") or 0) for c in cards if c.get("balance_cents", 0) > 0)
+    payments = sum(max(c.get("autopay_cents") or 0, c.get("minimum_cents") or 0)
+                   for c in cards if c.get("balance_cents", 0) > 0)
     room = take_home_cents - bills - payments
     limited = [r for r in rows if r["limit_cents"] is not None]
     return {
         "month": first.isoformat()[:7], "day": today.day, "days_in_month": days_in_month, "months": months,
+        "history_days": observed_days, "history_limited": observed_days < full_days,
         "rows": rows,
         "income_cents": take_home_cents, "bills_cents": bills, "card_payments_cents": payments, "room_cents": room,
         "usual_total_cents": sum(r["usual_cents"] for r in rows),
