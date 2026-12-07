@@ -1,11 +1,20 @@
 {
-  "_help": "Optional. Your own wording, date and button for an item on the Today list, keyed by the item's id. To see the ids, open http://127.0.0.1:8765/api/data while the dashboard is running and look at 'id' under health, actions (for example cancel:netflix, autopay:capone-card or calls:rates). You can set 'title', 'why', 'detail', 'due' (YYYY-MM-DD), 'group' (now, interest or spending), 'level' (critical, serious or warning), 'done_label' (the text on the Done button) and 'link' (a 'label' and a 'url' that starts with https://, tel:, # or /reports/). '{name}' in a text becomes your first name, and is left out cleanly if profile.json has none. A change applies only while the dashboard itself has that item, so the item still goes away when it is done. Keys that start with '_' are notes to yourself. The example below is made up and matches nothing: delete it or leave it.",
+  "_help": "Optional. Your own wording, date and button for an item on the Today list, keyed by the item's id. To see the ids, open http://127.0.0.1:8765/api/data while the dashboard is running and look at 'id' under health, actions (for example cancel:netflix, autopay:capone-card or calls:rates). You can set 'title', 'why', 'detail', 'due' (YYYY-MM-DD), 'group' (now, interest or spending), 'level' (critical, serious or warning), 'done_label' (the text on the Done button) and 'link' (a 'label' and a 'url' that starts with https://, tel:, # or /reports/). '{name}' in a text becomes your first name, and is left out cleanly if profile.json has none. A change applies only while the dashboard itself has that item, so the item still goes away when it is done. Keys that start with '_' are notes to yourself. Under 'reminders' you can add your own items, for something the dashboard can't see coming, like checking that a deposit came back: each needs a 'title' and a 'date' (YYYY-MM-DD), shows from that date on as 'reminder:' plus its key, and stays until you mark it done. It takes the same optional fields except 'due', and starts in 'now' at level 'serious' unless you set them. The examples below are made up: the item matches nothing, and the reminder's key starts with '_', so it stays off. Delete them or leave them.",
   "items": {
     "cancel:example-gym": {
       "_why_this": "This gym only cancels by phone, so the button dials the number instead of opening a cancel page.",
       "title": "{name}, call Example Gym to cancel",
       "link": {"label": "Call", "url": "tel:+18005550100"},
       "done_label": "I called"
+    }
+  },
+  "reminders": {
+    "_example-deposit": {
+      "_why_this": "Take the '_' off the key to turn it on. It shows from its date until you press Done.",
+      "date": "2027-01-20",
+      "title": "{name}, check that the old apartment's deposit came back",
+      "why": "The landlord said it would come within 30 days of moving out.",
+      "done_label": "It came back"
     }
   }
 }

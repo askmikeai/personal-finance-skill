@@ -177,6 +177,22 @@ class SavedActionReview(unittest.TestCase):
         self.mark("cancel:netflix", "later", str(TODAY))
         self.assertEqual(len(self.cancellations()), 1)
 
+    def test_your_own_reminder_is_on_today_from_its_date_until_done(self):
+        self.subscriptions()
+        self.write("today", {"reminders": {"deposit": {"date": str(TODAY), "title": "{name}, check the deposit"},
+                                           "next-week": {"date": str(TODAY + timedelta(days=7)), "title": "Not yet"}}})
+
+        def mine():
+            return {a["id"]: a["title"] for a in self.result()["health"]["actions"] if a["id"].startswith("reminder:")}
+
+        self.assertEqual(mine(), {"reminder:deposit": "Check the deposit"})       # profile.json has no first name
+        self.mark("reminder:deposit", "later", str(TODAY + timedelta(days=1)))     # "Later" hides it until tomorrow
+        self.assertEqual(mine(), {})
+        self.mark("reminder:deposit")                                              # "Done" hides it for good
+        self.assertEqual(mine(), {})
+        self.conn.execute("DELETE FROM action_status WHERE id=?", ("reminder:deposit",))   # Undo brings it back
+        self.assertEqual(mine(), {"reminder:deposit": "Check the deposit"})
+
     def test_explicit_current_ids_override_legacy_copy_and_done_mark(self):
         self.subscriptions()
         self.cancel("netflix")

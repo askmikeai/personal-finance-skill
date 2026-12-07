@@ -171,6 +171,19 @@ class ConfigCompatibility(unittest.TestCase):
                                     "balance_source": "SimpleFIN", "balance_as_of_time": self.new}]})
         self.assertEqual(warnings, [])
 
+    def test_a_reminder_that_cannot_show_warns_without_stopping_the_dashboard(self):
+        warnings = config.validate("today.json", {"reminders": {
+            "fine": {"date": "2027-01-20", "title": "Fine", "_note": "a note to yourself"},
+            "no-date": {"title": "x"}, "bad-date": {"date": "soon", "title": "x"}, "no-title": {"date": "2027-01-20"},
+            "not-an-object": "x", "extra": {"date": "2027-01-20", "title": "x", "colour": "red"}}})
+        left_out = "needs a 'title' and a 'date' (YYYY-MM-DD), so it is left out."
+        self.assertEqual(sorted(warnings), sorted([
+            f"today.json: reminders.no-date {left_out}", f"today.json: reminders.bad-date {left_out}",
+            f"today.json: reminders.no-title {left_out}", "today.json: reminders.not-an-object must be an object, so it is left out.",
+            "today.json: reminders.extra.colour is not used by the dashboard; check the setting name."]))
+        with self.assertRaises(config.ConfigError):
+            config.validate("today.json", {"reminders": ["not", "an", "object"]})
+
     def test_untracked_inbox_and_retired_rows_do_not_invalidate_assessment(self):
         # A clean assessment also requires enough real observations for the financial-history checks.
         # Savings intentionally has only a balance; all activity belongs to the configured checking account.

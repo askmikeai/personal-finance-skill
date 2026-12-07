@@ -420,6 +420,34 @@ def apply_changes(acts: list[dict], changes: dict | None, name: str = "") -> lis
     return _sort(acts)
 
 
+# ---------------------------------------------------------------------- your own reminders (config/today.json)
+REMINDER_FIELDS = ("group", "level", "why", "detail", "link", "done_label")
+
+
+def reminders(changes: dict | None, today: date, name: str = "") -> list[dict]:
+    """Your own Today items, from config/today.json ({"reminders": {key: {...}}}), for something the dashboard
+    can't see coming, like checking that a deposit came back. Each needs a date (YYYY-MM-DD) and a title, and shows
+    from that date on, with the id "reminder:<key>", until it's marked done. group (now unless set), level
+    (serious unless set), why, detail, link and done_label are optional; a value that doesn't fit is left out,
+    as in apply_changes. "{name}" becomes the first name (and is left out cleanly when there is none)."""
+    name = (name or "").strip()
+    rems = (changes or {}).get("reminders")
+    acts: list[dict] = []
+    for key, r in (rems.items() if isinstance(rems, dict) else ()):
+        if not (isinstance(r, dict) and isinstance(r.get("title"), str) and _valid("due", r.get("date"))):
+            continue
+        if today < _d(r["date"]):
+            continue
+        ok = {k: v for k, v in r.items() if k in REMINDER_FIELDS and _valid(k, v)}
+        acts.append({"id": f"reminder:{key}", "group": ok.get("group", "now"), "level": ok.get("level", "serious"),
+                     "kind": "task", "due": _d(r["date"]).isoformat(), "title": fill_name(r["title"], name),
+                     "why": fill_name(ok.get("why", ""), name),
+                     "detail": fill_name(ok["detail"], name) if "detail" in ok else None,
+                     "link": {"label": ok["link"]["label"], "url": ok["link"]["url"]} if "link" in ok else None,
+                     "order": 25, **({"done_label": fill_name(ok["done_label"], name)} if "done_label" in ok else {})})
+    return _sort(acts)
+
+
 def drop_missing_links(acts: list[dict], reports_dir) -> list[dict]:
     """Take away buttons that open a file under /reports/ that isn't there, so nothing leads to a "Not found" page.
     reports_dir is the reports/ folder (a Path), or None when there isn't one. Other links are left alone."""

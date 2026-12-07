@@ -159,7 +159,9 @@ def build(conn, demo: bool = False, config_dir: Path | None = None) -> dict:
         todo = actions.build(money_health, accounts_by_id, nick, balances, streams,
                              settings("subscriptions_seen.json", {}), today,
                              name=first_name, plan=profile.get("debt_plan"))
-        todo = actions.apply_changes(todo, settings("today.json", {}), first_name)
+        # config/today.json: your own wording for these items, and your own reminders (shown from their date on)
+        today_cfg = settings("today.json", {})
+        todo = actions.apply_changes(todo + actions.reminders(today_cfg, today, first_name), today_cfg, first_name)
         todo = actions.drop_missing_links(todo, cfg.parent / "reports")   # reports/ sits beside config/
 
         def hidden_now(st):

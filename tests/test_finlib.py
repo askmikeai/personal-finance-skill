@@ -315,6 +315,32 @@ class MoneyHealth(unittest.TestCase):
         self.assertEqual(build()["renew"], "iCloud+ 2TB renews Thu, Dec 10 for $9.99. Keep it?")   # somebody else's name keeps its spelling
         self.assertEqual(build(name="Alex")["renew"], "Alex, iCloud+ 2TB renews Thu, Dec 10 for $9.99. Keep it?")
 
+    def test_your_own_reminder_shows_from_its_date(self):
+        link = {"label": "Open the bank", "url": "https://bank.example.com/activity"}
+        cfg = {"reminders": {
+            "deposit": {"date": "2027-01-20", "title": "{name}, check that the deposit came back", "why": "The landlord said 30 days.",
+                        "detail": "Look for a deposit from the landlord.", "link": link, "done_label": "It came back"},
+            "odd": {"date": "2027-01-20", "title": "Odd one", "group": "later", "level": "ok", "why": 7,
+                    "link": {"label": "x", "url": "http://example.com"}},
+            "no-date": {"date": "next week", "title": "x"}, "no-title": {"date": "2027-01-20"}, "not-an-object": "x"}}
+        self.assertEqual(actions.reminders(cfg, date(2027, 1, 19), "Alex"), [])                 # not before its date
+        acts = actions.reminders(cfg, date(2027, 1, 25), "Alex")                                # still there after it, until marked done
+        self.assertEqual([a["id"] for a in acts], ["reminder:deposit", "reminder:odd"])
+        a, odd = acts
+        self.assertEqual((a["group"], a["level"], a["kind"], a["due"], a["title"], a["why"], a["detail"], a["link"], a["done_label"]),
+                         ("now", "serious", "task", "2027-01-20", "Alex, check that the deposit came back", "The landlord said 30 days.",
+                          "Look for a deposit from the landlord.", link, "It came back"))
+        # a value that doesn't fit falls back to the default or is left out
+        self.assertEqual((odd["group"], odd["level"], odd["why"], odd["detail"], odd["link"]), ("now", "serious", "", None, None))
+        self.assertNotIn("done_label", odd)
+        self.assertEqual(actions.reminders(cfg, date(2027, 1, 20))[0]["title"], "Check that the deposit came back")   # no first name
+        # your wording under "items" applies to a reminder too, as to any other Today item
+        cfg["items"] = {"reminder:deposit": {"title": "Reworded", "level": "warning"}}
+        a = next(x for x in actions.apply_changes(actions.reminders(cfg, date(2027, 1, 20)), cfg) if x["id"] == "reminder:deposit")
+        self.assertEqual((a["title"], a["level"]), ("Reworded", "warning"))
+        for broken in (None, {}, {"reminders": ["not", "an", "object"]}):
+            self.assertEqual(actions.reminders(broken, date(2027, 1, 20)), [])
+
     def test_your_own_wording_leaves_the_name_out_when_there_is_none(self):
         self.assertEqual(actions.fill_name("{name}, call the bank", "Alex"), "Alex, call the bank")
         self.assertEqual(actions.fill_name("{name}, call the bank"), "Call the bank")
