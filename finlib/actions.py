@@ -329,7 +329,7 @@ def build(h: dict, accounts: dict[str, dict], nick: dict[str, str], balances: di
             "New charges can mean fees, declined payments and higher interest.", kind="habit", order=50)
 
     cashapp = next((w for w in h.get("waste", []) if w["key"] == "cashapp"), None)
-    if cashapp:
+    if cashapp and not cashapp.get("tracked_from"):   # once Cash App's own activity is here, there's nothing to export
         gone = sorted((s for s in streams if s["stopped"] and (s.get("cancel") or {}).get("known")
                        and (s.get("cancel") or {}).get("type") == "sub" and _d(s["last_date"]) > today - timedelta(days=200)),
                       key=lambda s: -s["per_year_cents"])

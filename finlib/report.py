@@ -96,7 +96,7 @@ def build(conn, demo: bool = False, config_dir: Path | None = None) -> dict:
             return config.load_json(cfg / name, default, warnings=warnings)
 
         today = date.today()
-        acct_rows = [dict(r) for r in conn.execute("SELECT id, name, type FROM accounts")]
+        acct_rows = [dict(r) for r in conn.execute("SELECT id, name, institution, type FROM accounts")]
         accounts_by_id = {a["id"]: a for a in acct_rows}
         tracked_accounts = settings("accounts.json", {}).get("accounts", [])
         tracked_ids = {a["id"] for a in tracked_accounts}

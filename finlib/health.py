@@ -26,6 +26,27 @@ def _d(s: str) -> date:
     return date.fromisoformat(s)
 
 
+CASH_APP = "Cash App"   # the institution of a Cash App account in config/accounts.json
+
+
+def cash_app_tracked_from(txns: list[dict], accounts) -> str | None:
+    """The first day Cash App's own activity is here (bank sync or an export), or None.
+
+    From that day on, money sent to Cash App is a move between your own accounts: what it bought shows up as
+    spending on the Cash App account, so counting the transfer as well would count it twice.
+    accounts: {id: account} or a list of accounts with an "id"; a Cash App account has the institution "Cash App"."""
+    pairs = accounts.items() if isinstance(accounts, dict) else ((a["id"], a) for a in accounts)
+    ids = {i for i, a in pairs if (a.get("institution") or "").strip().lower() == CASH_APP.lower()}
+    days = [t["date"] for t in txns if t["account_id"] in ids]
+    return min(days) if days else None
+
+
+def sent_to_cash_app(t: dict, bank: set[str], tracked_from: str | None) -> bool:
+    """Money sent from a bank account to Cash App before Cash App's own activity is here: it counts as spending."""
+    return (t["kind"] == "transfer" and t["account_id"] in bank and "CASH APP" in (t.get("description") or "").upper()
+            and (tracked_from is None or t["date"] < tracked_from))
+
+
 def _grade(value: float, warn: float, serious: float, critical: float, higher_is_worse: bool = True) -> str:
     if not higher_is_worse:
         value, warn, serious, critical = -value, -warn, -serious, -critical
@@ -627,7 +648,7 @@ def compute(txns: list[dict], streams: list[dict], accounts_list: list[dict], ca
         "cards": cards, "bills": bills,
         "spending": {"per_month_cents": spend_month, "income_per_month_cents": income_month,
                      "history_days": history_days, "history_limited": history_days < full_days},
-        "waste": waste_signals(txns, streams, today),
+        "waste": waste_signals(txns, streams, today, cash_app_tracked_from(txns, accounts_list)),
     }
 
 
@@ -636,8 +657,9 @@ def compute(txns: list[dict], streams: list[dict], accounts_list: list[dict], ca
 DELIVERY = ("uber-eats", "doordash", "food-delivery", "grubhub", "postmates", "instacart")
 
 
-def waste_signals(txns: list[dict], streams: list[dict], today: date) -> list[dict]:
-    """Patterns that usually mean money is leaking. Facts, not judgments: you decide what stays."""
+def waste_signals(txns: list[dict], streams: list[dict], today: date, cash_app_from: str | None = None) -> list[dict]:
+    """Patterns that usually mean money is leaking. Facts, not judgments: you decide what stays.
+    cash_app_from: the first day Cash App's own activity is here, if it is (cash_app_tracked_from)."""
     year_ago = today - timedelta(days=365)
     recent = [t for t in txns if _d(t["date"]) > year_ago]
     out = []
@@ -708,10 +730,14 @@ def waste_signals(txns: list[dict], streams: list[dict], today: date) -> list[di
             "Installment plans (Klarna, Affirm...) stack up on top of card payments.",
             [{"name": n, "total_cents": v} for n, v in _sum_by(bnpl, "merchant")])
 
-    cashapp = [t for t in recent if t["merchant"] == "To your Cash App" and t["amount_cents"] < 0]
+    cashapp = [t for t in recent if t["merchant"] == "To your Cash App" and t["amount_cents"] < 0
+               and (cash_app_from is None or t["date"] < cash_app_from)]
     if cashapp:
         add("cashapp", "warning", "Money moved to Cash App", -sum(t["amount_cents"] for t in cashapp),
-            f"{len(cashapp)} transfers. What you spend from Cash App isn't in this dashboard yet.")
+            f"{len(cashapp)} transfers. What you spend from Cash App isn't in this dashboard yet." if not cash_app_from else
+            f"{len(cashapp)} transfers before {_d(cash_app_from):%b} {_d(cash_app_from).day}, when Cash App's own activity starts here. "
+            "What those paid for isn't in this dashboard.")
+        out[-1]["tracked_from"] = cash_app_from
 
     return out
 

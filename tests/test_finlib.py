@@ -484,6 +484,32 @@ class Budgeting(unittest.TestCase):
         self.assertEqual((b["bills_cents"], b["card_payments_cents"], b["room_cents"]), (250000, 29000, 520000 - 250000 - 29000))
         self.assertEqual((b["limit_total_cents"], b["limits_set"], b["over"], b["spent_total_cents"]), (30000, 2, [], 11000))
 
+    def test_money_sent_to_cash_app_counts_once_cash_app_is_here(self):
+        accounts = {"chk": {"type": "bank"}, "cash": {"type": "bank", "institution": "Cash App"}, "card": {"type": "credit"}}
+        sent = "MONEY TRANSFER AUTHORIZED ON 11/01 CASH APP*ALEX"
+        t = lambda day, cents, cat, acct="chk", kind="spend", desc="", merchant="": {  # noqa: E731
+            "date": day, "amount_cents": cents, "category": cat, "account_id": acct, "kind": kind, "description": desc,
+            "merchant": merchant or desc, "merchant_key": (merchant or desc).lower()}
+        txns = [t("2026-11-03", -4500, "Transfer", kind="transfer", desc=sent, merchant="To your Cash App"),   # before Cash App is here
+                t("2026-11-06", -1350, "Shopping", "cash", desc="BOOKSHOP Cash Card"),                       # Cash App's own activity starts
+                t("2026-11-17", -4500, "Transfer", kind="transfer", desc=sent, merchant="To your Cash App"),   # now a move between your accounts
+                t("2026-11-17", 4500, "Transfer", "cash", kind="transfer", desc="Add Cash Deposits")]
+        self.assertEqual(health.cash_app_tracked_from(txns, accounts), "2026-11-06")
+        self.assertEqual(health.cash_app_tracked_from(txns, [{"id": "cash", "institution": "cash app"}]), "2026-11-06")
+        self.assertIsNone(health.cash_app_tracked_from(txns, {"chk": {"type": "bank"}}))
+        rows = {r["category"]: r for r in budget.monthly(txns, [], [], accounts, 0, {}, date(2026, 12, 3))["rows"]}
+        self.assertEqual((rows["Cash App"]["last_month_cents"], rows["Shopping"]["last_month_cents"]), (4500, 1350))
+        waste = {w["key"]: w for w in health.waste_signals(txns, [], date(2026, 12, 3), "2026-11-06")}
+        self.assertEqual((waste["cashapp"]["total_cents"], waste["cashapp"]["tracked_from"]), (4500, "2026-11-06"))
+        self.assertIn("before Nov 6", waste["cashapp"]["detail"])
+        self.assertEqual(health.waste_signals(txns, [], date(2026, 12, 3))[0]["total_cents"], 9000)   # not linked: every transfer counts
+        # the "export your Cash App activity" to-do is only for when Cash App isn't here
+        h = {"bills": {"events": [], "shortfalls": []}, "cards": [], "waste": [waste["cashapp"]],
+             "debt": {"total_cents": 0, "limits_cents": 0, "monthly_interest_cents": 0}}
+        self.assertNotIn("data:cashapp", [a["id"] for a in actions.build(h, accounts, {}, {"accounts": {}}, [], {}, date(2026, 12, 3))])
+        h["waste"] = health.waste_signals(txns, [], date(2026, 12, 3))
+        self.assertIn("data:cashapp", [a["id"] for a in actions.build(h, accounts, {}, {"accounts": {}}, [], {}, date(2026, 12, 3))])
+
     def test_limits_are_saved_merged_and_checked(self):
         cfg = Path(tempfile.mkdtemp())
         known = set(budget.flexible_categories())
