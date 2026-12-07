@@ -33,6 +33,8 @@ PREP = "/reports/credit-counseling-prep.md"                # written by: python3
 # The chosen path: a nonprofit debt management plan. The prep sheet (finlib/counseling.py) carries the
 # detail and the sources.
 DMP_LINK = {"label": "Open NFCC", "url": "https://www.nfcc.org/"}
+# App stores bill many unrelated apps under one name, so several subscriptions there aren't a double charge.
+STORES = ("apple-app-store", "google-play")
 DMP_WHY = ("You picked the nonprofit plan for your {debt} on {cards} cards. The first session is free and you can still say no "
            "afterwards. Run python3 fin.py counseling-prep to put your cards, income and budget on one page to read from.")
 DMP_DETAIL = ("\"About 8%\" is an average. Ask what rate each card company will give (some give no cut, and business cards may "
@@ -301,14 +303,15 @@ def build(h: dict, accounts: dict[str, dict], nick: dict[str, str], balances: di
 
     by_merchant: dict[str, list[dict]] = defaultdict(list)
     for s in live:
-        if (s.get("cancel") or {}).get("type") == "sub" and not s["variable"]:
+        if (s.get("cancel") or {}).get("type") == "sub" and not s["variable"] and not s["merchant_key"].startswith(STORES):
             by_merchant[s["merchant_key"]].append(s)
     for key, group in by_merchant.items():
         if len(group) > 1:
             group.sort(key=lambda s: -s["typical_cents"])
+            each = [f"{money(s['typical_cents'], True)} {s['cadence'].lower()} on your {label(s['accounts'][0])}" for s in group]
             add(f"double:{key}", "spending", "warning", to(f"you're paying for {short_bill(group[0]['name'])} {len(group)} times"),
-                " and ".join(f"{money(s['typical_cents'], True)} {s['cadence'].lower()} on your {label(s['accounts'][0])}" for s in group) +
-                ". Check whether you need both.",
+                (" and ".join(each) + ". Check whether you need both.") if len(each) == 2 else
+                (", ".join(each[:-1]) + f" and {each[-1]}. Check which of the {len(each)} you still need."),
                 kind="decide", link={"label": "Open the cancel page", "url": group[0]["cancel"]["url"]} if group[0]["cancel"].get("url") else None, order=30)
 
     for sub in (subs_seen or {}).get("amazon", []):

@@ -81,6 +81,13 @@ class Categories(unittest.TestCase):
         self.assertEqual(classify("ANTHROPIC SAN FRANCISCO CA", -10000, "pnc", "credit")[2], "Claude")
         self.assertEqual(classify("GEICO *AUTO 800-841-3000 DC", -14200, "bofa", "credit")[2], "Insurance")
 
+    def test_apps_sold_through_paddle_and_cash_app_wording(self):
+        self.assertEqual(classify("PADDLE.NET* TIMING", -1700, "card", "credit")[:3], ("Timing", "timing", "Apps & Software"))
+        self.assertEqual(classify("PADDLE.NET* OTHERAPP", -500, "card", "credit")[1], "paddle")   # Paddle sells many apps
+        self.assertEqual(classify("WETRANSFER", -2300, "card", "credit")[1], "wetransfer")
+        for wording in ("APPLE.COM/BILL", "APPLE COM BILL Cash Card"):                      # the second is Cash App's
+            self.assertEqual(classify(wording, -799, "cash", "bank")[1:3], ("apple-app-store-icloud", "Apps & Software"))
+
     def test_dashboard_override_wins(self):
         out = classify("ZELLE TO JORDAN LEE ON 11/01 REF # PP0", -215000, "wf", "bank", overrides={"zelle-to-jordan-lee": "Rent"})
         self.assertEqual(out[2:], ("Rent", "spend"))
@@ -1011,6 +1018,26 @@ class MovedSubscriptions(unittest.TestCase):
         self.assertEqual((s["key"], s["accounts"][0], s["count"], s["last_date"], s["stopped"], s["next_date"]),
                          ("studio-pro|account:bank|3000", "bank", 7, "2026-11-13", False, "2026-12-13"))
         self.assertIn("studio-pro|account:card1|3000", s["legacy_keys"])   # a choice saved on the first card still applies
+
+    def test_several_app_store_subscriptions_are_not_a_double_charge(self):
+        def sub(merchant, name, cents, acct):
+            return {"key": f"{merchant}|account:{acct}|{cents}", "legacy_keys": [], "merchant_key": merchant, "name": name,
+                    "status": "review", "typical_cents": cents, "per_month_cents": cents, "cadence": "Monthly",
+                    "category": "Apps & Software", "group": "Subscriptions", "first_date": "2026-06-14", "last_date": "2026-11-14",
+                    "next_date": "2026-12-14", "accounts": [acct], "stopped": False, "possible": False, "variable": False,
+                    "on_two_accounts": False, "price_change": None, "cancel": {"type": "sub", "url": "https://example.com/", "how": ""}}
+        streams = [sub("apple-app-store-icloud", "Apple (App Store & iCloud)", c, "cash") for c in (3999, 1199, 699, 299)]
+        streams += [sub("google-play", "Google Play", c, "card") for c in (499, 199)]
+        streams += [sub("studio-pro", "Studio Pro", 3000, "chk"), sub("studio-pro", "Studio Pro", 1200, "card"),
+                    sub("studio-pro", "Studio Pro", 400, "cash")]
+        h = {"bills": {"events": [], "shortfalls": []}, "cards": [], "waste": [],
+             "debt": {"total_cents": 0, "limits_cents": 0, "monthly_interest_cents": 0}}
+        accounts = {"cash": {"type": "bank", "name": "Cash App"}, "chk": {"type": "bank", "name": "Checking"},
+                    "card": {"type": "credit", "name": "Card"}}
+        doubles = [a for a in actions.build(h, accounts, {}, {"accounts": {}}, streams, {}, date(2026, 12, 6))
+                   if a["id"].startswith("double:")]
+        self.assertEqual([a["id"] for a in doubles], ["double:studio-pro"])   # app stores bill many different apps
+        self.assertTrue(doubles[0]["why"].endswith("Check which of the 3 you still need."))
 
     def test_a_second_charge_in_one_month_is_not_the_moved_plan(self):
         # $4.99 on the 14th moved from the card to Cash App, where another $4.99 started on the 29th

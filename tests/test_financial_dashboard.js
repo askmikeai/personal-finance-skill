@@ -8,6 +8,23 @@ const vm = require("node:vm");
 const source = fs.readFileSync(path.join(__dirname, "..", "dashboard", "app.js"), "utf8");
 const hero = source.slice(source.indexOf("  function renderHero() {"), source.indexOf("  // ---------- today:"));
 const warnings = source.slice(source.indexOf("  function financialWarnings() {"), source.indexOf("  function renderFinancialWarnings() {"));
+const badges = source.slice(source.indexOf("  function badgeList(s) {"), source.indexOf("  // A letter on the company's colour"));
+
+function badgesFor(s, waste) {
+  const context = { s, state: { data: { waste } }, el: (tag, props = {}) => props, money: value => String(value), shortDate: day => day };
+  vm.runInNewContext(badges + "\nresult = badgeList(s);", context);
+  return Array.from(context.result, b => b.text);   // an array of this realm, for deepEqual
+}
+
+test("a double charge shows on the subscription that bills that account, at its price", () => {
+  const waste = { two_accounts: [], double_charges: [
+    { merchant_key: "app-store", accounts: ["cash"], amount_cents: 1199, date: "2026-10-14", times: 2 }] };
+  const sub = (key, accounts, cents) => ({ key, merchant_key: "app-store", accounts, typical_cents: cents, price_change: null, variable: false });
+  assert.deepEqual(badgesFor(sub("app-store|account:cash|1199", ["cash"], 1199), waste), ["Charged 2× on 2026-10-14"]);
+  assert.deepEqual(badgesFor(sub("app-store|account:cash|2299", ["cash"], 2299), waste), []);   // another plan, at another price
+  assert.deepEqual(badgesFor(sub("app-store|account:card", ["card"], 1199), waste), []);        // another account
+  assert.deepEqual(badgesFor(sub("app-store|account:cash", ["cash"], 499), waste), ["Charged 2× on 2026-10-14"]);   // its only plan
+});
 
 function render(overrides = {}) {
   const nodes = new Map();

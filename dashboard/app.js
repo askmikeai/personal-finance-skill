@@ -1158,8 +1158,13 @@
     if (s.price_change && s.price_change.to_cents > s.price_change.from_cents)
       out.push(el("span", { class: "badge serious", text: `Price up ${money(s.price_change.from_cents)} → ${money(s.price_change.to_cents)}` }));
     if (w.two_accounts.includes(s.key)) out.push(el("span", { class: "badge warning", text: "On 2 accounts" }));
-    for (const dbl of w.double_charges) if (dbl.merchant_key === s.merchant_key)
-      out.push(el("span", { class: "badge critical", text: `Charged ${dbl.times}× on ${shortDate(dbl.date)}` }));
+    // a double charge shows on the subscription that bills its account, and at its price when the merchant
+    // has one subscription per price (Apple)
+    const perPrice = /\|\d+$/.test(s.key);
+    for (const dbl of w.double_charges)
+      if (dbl.merchant_key === s.merchant_key && dbl.accounts.some(a => s.accounts.includes(a))
+          && (!perPrice || Math.abs(dbl.amount_cents - s.typical_cents) <= Math.max(5, 0.005 * s.typical_cents)))
+        out.push(el("span", { class: "badge critical", text: `Charged ${dbl.times}× on ${shortDate(dbl.date)}` }));
     if (s.variable) out.push(el("span", { class: "badge", text: "Amount varies" }));
     return out;
   }
