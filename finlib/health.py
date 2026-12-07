@@ -360,7 +360,8 @@ def upcoming_bills(cards: list[dict], streams: list[dict], accounts: dict[str, d
             continue
         acct = s["accounts"][0]
         kind = "bill" if accounts.get(acct, {}).get("type") == "bank" else "charge"
-        for d in _occurrences(_d(s["last_date"]), s["cadence"], today, horizon):
+        # last_due: the billing day of a charge that went through days late (recurring._last_due)
+        for d in _occurrences(_d(s.get("last_due") or s["last_date"]), s["cadence"], today, horizon):
             add(d, s["name"], -s["typical_cents"], acct, kind, s["category"],
                 stream_key=s["key"], status=s.get("status", "review"), varies=s["variable"],
                 is_bill=s.get("group") == "Bills" or (s.get("cancel") or {}).get("type") == "bill")
