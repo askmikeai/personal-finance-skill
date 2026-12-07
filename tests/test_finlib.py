@@ -809,6 +809,94 @@ class BankSync(unittest.TestCase):
                                                                 RawTxn("2026-12-03", "STARBUCKS", -650)], "Checking/b.csv")
         self.assertEqual(added, 1)
 
+    # Cash App lists a declined card try as if it went through, and a newly linked account has no history here yet.
+    CASH_ROWS = [("g1", "2026-11-16", -41.75, "CORNER GYM Cash Card"), ("g2", "2026-11-16", -41.75, "CORNER GYM Cash Card"),
+                 ("g3", "2026-11-16", -41.75, "CORNER GYM Cash Card"), ("g4", "2026-11-19", -41.75, "CORNER GYM Cash Card"),
+                 ("w1", "2026-11-04", -16, "MEAL KIT Cash Card"), ("w2", "2026-11-11", -16, "MEAL KIT Cash Card"),
+                 ("w3", "2026-11-18", -16, "MEAL KIT Cash Card"),
+                 ("p1", "2026-11-21", -2.65, "BIKE SHARE Cash Card"), ("p2", "2026-11-21", -2.65, "BIKE SHARE Cash Card"),
+                 ("d1", "2026-11-22", 45, "Add Cash Deposits"), ("d2", "2026-11-23", 45, "Add Cash Deposits"),
+                 ("e1", "2026-09-19", -7, "PUZZLE APP Cash Card")]
+    BANK_ROWS = [("b1", "2026-11-23", -38, "DANCE CLASS"), ("b2", "2026-11-24", -38, "DANCE CLASS"), ("b0", "2026-09-21", -61.40, "AN OLD ONE")]
+
+    def cash_app_setup(self):
+        cfg = json.loads((self.cfg / "accounts.json").read_text())
+        cfg["accounts"].append({"folder": "Cash App", "id": "cash", "name": "Cash App card", "institution": "Cash App", "type": "bank"})
+        (self.cfg / "accounts.json").write_text(json.dumps(cfg))
+        simplefin.set_matches(self.cfg, {"C1": "cash", "A1": "chk"})
+        self.calls = []
+
+    def cash_app_fetcher(self, extra=()):
+        def fetch(access, start, end, balances_only):
+            self.calls.append((start, end))
+            rows = lambda listed: [{"id": i, "posted": _ts(day), "amount": f"{amt:.2f}", "description": desc}  # noqa: E731
+                                   for i, day, amt, desc in listed if start.isoformat() <= day < end.isoformat()]
+            return {"connections": [{"conn_id": "c3", "name": "Cash App", "org_name": "Cash App", "sfin_url": "x"},
+                                    {"conn_id": "c1", "name": "Example Bank - Alex", "org_name": "Example Bank", "sfin_url": "x"}],
+                    "accounts": [{"id": "C1", "conn_id": "c3", "name": "Cash", "currency": "USD", "balance": "28.00",
+                                  "available-balance": "28.00", "balance-date": _ts("2026-12-02"), "transactions": rows(self.CASH_ROWS + list(extra))},
+                                 {"id": "A1", "conn_id": "c1", "name": "EVERYDAY CHECKING ...1111", "currency": "USD", "balance": "100.00",
+                                  "balance-date": _ts("2026-12-02"), "transactions": rows(self.BANK_ROWS)}]}
+        return fetch
+
+    def rows_like(self, account_id, text):
+        return [(r["date"], r["amount_cents"]) for r in self.conn.execute(
+            "SELECT date, amount_cents FROM transactions WHERE account_id = ? AND description LIKE ? ORDER BY date", (account_id, f"%{text}%"))]
+
+    def test_declined_cash_app_tries_count_once(self):
+        self.cash_app_setup()
+        out = simplefin.sync(self.conn, self.data, self.cfg, self.cfg / "rules.json", today=date(2026, 12, 2), fetcher=self.cash_app_fetcher())
+        self.assertEqual(out["declined"], 3)
+        self.assertEqual(self.rows_like("cash", "CORNER GYM"), [("2026-11-19", -4175)])     # three declined tries, then the one that went through
+        self.assertEqual(len(self.rows_like("cash", "MEAL KIT")), 3)                         # a steady weekly charge is real each week
+        self.assertEqual(len(self.rows_like("cash", "BIKE SHARE")), 2)                          # small repeats all count
+        self.assertEqual(len(self.rows_like("cash", "Add Cash")), 2)
+        self.assertEqual(len(self.rows_like("chk", "DANCE CLASS")), 2)                        # other banks list only what went through
+        # the merchant tries again later: the try kept last time was declined too
+        db.set_meta(self.conn, "simplefin_last_sync", "2026-12-01T00:00:00")
+        simplefin.sync(self.conn, self.data, self.cfg, self.cfg / "rules.json", today=date(2026, 12, 2),
+                       fetcher=self.cash_app_fetcher(extra=[("g5", "2026-11-22", -41.75, "CORNER GYM Cash Card")]))
+        self.assertEqual(self.rows_like("cash", "CORNER GYM"), [("2026-11-22", -4175)])
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM transaction_sources s LEFT JOIN transactions t ON t.id = s.transaction_id "
+                                           "WHERE t.id IS NULL").fetchone()[0], 0)   # nothing left pointing at a removed row
+
+    def test_a_try_that_a_csv_also_lists_stays(self):
+        # the feed's clean-up takes out only rows the feed alone brought in: a row a CSV also has is the CSV's
+        self.cash_app_setup()
+        self.conn.execute("INSERT INTO accounts(id, name, institution, type, folder) VALUES('cash', 'Cash App card', 'Cash App', 'bank', 'Cash App')")
+        importer.insert_transactions(self.conn, "cash", [RawTxn("2026-11-16", "CORNER GYM Cash Card", -4175)], "Cash App/a.csv")
+        self.CASH_ROWS = [r for r in BankSync.CASH_ROWS if r[0] == "g1"]
+        simplefin.sync(self.conn, self.data, self.cfg, self.cfg / "rules.json", today=date(2026, 12, 2), fetcher=self.cash_app_fetcher())
+        self.assertEqual(self.rows_like("cash", "CORNER GYM"), [("2026-11-16", -4175)])      # the feed's row paired with the CSV's
+        self.CASH_ROWS = [r for r in BankSync.CASH_ROWS if r[0] in ("g1", "g4")]
+        db.set_meta(self.conn, "simplefin_last_sync", "2026-12-01T00:00:00")
+        out = simplefin.sync(self.conn, self.data, self.cfg, self.cfg / "rules.json", today=date(2026, 12, 2), fetcher=self.cash_app_fetcher())
+        self.assertEqual(out["declined"], 1)
+        self.assertEqual(self.rows_like("cash", "CORNER GYM"), [("2026-11-16", -4175), ("2026-11-19", -4175)])
+
+    def test_a_newly_linked_account_brings_its_older_history_once(self):
+        self.cash_app_setup()
+        out = simplefin.sync(self.conn, self.data, self.cfg, self.cfg / "rules.json", today=date(2026, 12, 2), fetcher=self.cash_app_fetcher())
+        self.assertEqual(out["history_loaded"], 1)
+        self.assertEqual(self.calls[0][0], date(2026, 9, 7))                                 # 86 days back
+        self.assertTrue(all((end - start).days <= simplefin.REQUEST_DAYS for start, end in self.calls))
+        self.assertEqual(len(self.calls), 2)
+        self.assertEqual(db.get_meta(self.conn, "simplefin_requests_2026-12-02"), "2")
+        self.assertEqual(self.rows_like("cash", "PUZZLE APP"), [("2026-09-19", -700)])
+        self.assertEqual(self.rows_like("chk", "AN OLD ONE"), [])                            # its CSVs already cover that time
+        self.assertFalse(any(e.get("load_history") for e in simplefin.load_map(self.cfg).values()))
+        db.set_meta(self.conn, "simplefin_last_sync", "2026-12-01T00:00:00")
+        out = simplefin.sync(self.conn, self.data, self.cfg, self.cfg / "rules.json", today=date(2026, 12, 2), fetcher=self.cash_app_fetcher())
+        self.assertEqual(self.calls[2:], [(date(2026, 10, 23), date(2026, 12, 4))])         # then the usual 40 days, one request
+        self.assertEqual(out["history_loaded"], 0)
+
+    def test_choosing_dont_import_drops_the_history_request(self):
+        self.cash_app_setup()
+        simplefin.set_matches(self.cfg, {"C1": "skip"})
+        simplefin.sync(self.conn, self.data, self.cfg, self.cfg / "rules.json", today=date(2026, 12, 2), fetcher=self.cash_app_fetcher())
+        self.assertEqual(self.calls, [(date(2026, 10, 23), date(2026, 12, 4))])
+        self.assertEqual(self.rows_like("cash", ""), [])
+
 
 if __name__ == "__main__":
     unittest.main()
