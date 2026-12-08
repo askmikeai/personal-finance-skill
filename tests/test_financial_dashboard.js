@@ -9,6 +9,7 @@ const source = fs.readFileSync(path.join(__dirname, "..", "dashboard", "app.js")
 const hero = source.slice(source.indexOf("  function renderHero() {"), source.indexOf("  // ---------- today:"));
 const warnings = source.slice(source.indexOf("  function financialWarnings() {"), source.indexOf("  function renderFinancialWarnings() {"));
 const badges = source.slice(source.indexOf("  function badgeList(s) {"), source.indexOf("  // A letter on the company's colour"));
+const calName = source.slice(source.indexOf("  function calName(e) {"), source.indexOf("\n  }\n", source.indexOf("  function calName(e) {")) + 4);
 
 function badgesFor(s, waste) {
   const context = { s, state: { data: { waste } }, el: (tag, props = {}) => props, money: value => String(value), shortDate: day => day };
@@ -24,6 +25,13 @@ test("a double charge shows on the subscription that bills that account, at its 
   assert.deepEqual(badgesFor(sub("app-store|account:cash|2299", ["cash"], 2299), waste), []);   // another plan, at another price
   assert.deepEqual(badgesFor(sub("app-store|account:card", ["card"], 1199), waste), []);        // another account
   assert.deepEqual(badgesFor(sub("app-store|account:cash", ["cash"], 499), waste), ["Charged 2× on 2026-10-14"]);   // its only plan
+});
+
+test("a bill whose day has passed says it's late", () => {
+  const context = {};
+  vm.runInNewContext(calName + "\nlate = calName({ name: 'Rent', kind: 'bill', late: true });\nonTime = calName({ name: 'Rent', kind: 'bill' });", context);
+  assert.equal(context.late, "Rent (late)");
+  assert.equal(context.onTime, "Rent");
 });
 
 function render(overrides = {}) {

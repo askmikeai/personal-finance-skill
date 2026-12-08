@@ -72,7 +72,7 @@ def pay_periods(bills: dict, balances: dict, accounts: dict[str, dict], projecti
             "available_cents": available, "per_day_cents": round(available / days) if days else available,
             "usual_cents": sum(usual.get(d, 0) for d in span) if usual else None,
             "items": [{"date": e["date"], "name": e["name"], "kind": e["kind"], "amount_cents": e["amount_cents"],
-                       "account_id": e["account_id"]} for e in mine],
+                       "account_id": e["account_id"], "late": bool(e.get("late"))} for e in mine],
         })
     return {"periods": periods, "held_cents": held, "next_payday": paydays[0] if paydays else None,
             "usual_per_day_cents": view.get("per_day_cents") or 0}

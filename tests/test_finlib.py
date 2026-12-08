@@ -1102,5 +1102,77 @@ class MovedSubscriptions(unittest.TestCase):
         self.assertEqual(statuses["ride-pass|account:card2"]["status"], "cancel")           # waste flags read it by the new key
 
 
+
+class LateBills(unittest.TestCase):
+    """A bill from a bank account whose day has passed and that hasn't come out yet. All made up."""
+    ACCOUNTS = {"chk": {"type": "bank"}, "card": {"type": "credit"}}
+
+    def stream(self, **kw):
+        return {"stopped": False, "possible": False, "accounts": ["chk"], "last_date": "2026-11-01", "cadence": "Monthly",
+                "name": "Rent", "typical_cents": 180000, "category": "Rent", "key": "rent", "merchant_key": "rent",
+                "variable": False, **kw}
+
+    def events(self, today, streams=None, txns=()):
+        seen = {"as_of": str(today), "accounts": {"chk": 2500.00}}
+        return health.upcoming_bills([], streams or [self.stream()], self.ACCOUNTS, seen, None, today, txns=txns)["events"]
+
+    def test_a_bill_past_its_day_is_still_coming_for_a_week(self):
+        first = self.events(date(2026, 12, 4))
+        self.assertEqual([(e["date"], e["amount_cents"], e.get("late", False), e.get("due_date")) for e in first][:2],
+                         [("2026-12-04", -180000, True, "2026-12-01"), ("2027-01-01", -180000, False, None)])
+        self.assertEqual(first[0]["note"], "Due Tue, Dec 1 and not at your bank yet, so it can still come out")
+        self.assertEqual(first[0]["balance_after_cents"], 70000)                              # counted against today's balance
+        self.assertFalse(any(e.get("late") for e in self.events(date(2026, 12, 1))))         # on its day it's just due
+        self.assertTrue(any(e.get("late") for e in self.events(date(2026, 12, 8))))          # 7 days on, still coming
+        self.assertFalse(any(e.get("late") for e in self.events(date(2026, 12, 9))))         # 8: more likely stopped than late
+        # a card's charges can show up weeks after the fact, so a card subscription is never called late
+        self.assertFalse(any(e.get("late") for e in self.events(date(2026, 12, 4), [self.stream(accounts=["card"])])))
+        # a weekly bill waits half a week
+        gym = self.stream(name="Gym", key="gym", merchant_key="gym", typical_cents=2200, cadence="Weekly", last_date="2026-11-23")
+        self.assertEqual([e["due_date"] for e in self.events(date(2026, 12, 3), [gym]) if e.get("late")], ["2026-11-30"])
+        self.assertEqual([e for e in self.events(date(2026, 12, 4), [gym]) if e.get("late")], [])
+
+    def test_a_bill_that_came_out_after_all_is_not_late(self):
+        def txn(d, cents, merchant_key="rent", account="chk"):
+            return {"account_id": account, "date": d, "amount_cents": cents, "merchant_key": merchant_key}
+
+        def late(txns):
+            return [e["name"] for e in self.events(date(2026, 12, 4), txns=txns) if e.get("late")]
+
+        self.assertEqual(late([txn("2026-11-01", -180000)]), ["Rent"])                       # only last month's
+        self.assertEqual(late([txn("2026-12-03", -185000)]), [])                             # it came out, a little more than usual
+        self.assertEqual(late([txn("2026-12-03", -50000)]), ["Rent"])                        # something else from them
+        self.assertEqual(late([txn("2026-12-03", -180000, account="card")]), ["Rent"])       # on another account
+        self.assertEqual(late([txn("2026-12-03", -180000, "water")]), ["Rent"])              # another merchant
+        self.assertEqual(late([txn("2026-12-03", 180000)]), ["Rent"])                        # money in, not a charge
+        # the money check passes its transactions along
+        rows = [{**txn(d, cents), "merchant": "Rent", "description": "RENT", "category": "Rent", "kind": "spend"}
+                for d, cents in (("2026-11-01", -180000), ("2026-12-03", -185000))]
+        accounts, balances = [{"id": "chk", "name": "Checking", "type": "bank"}], {"as_of": "2026-12-04", "accounts": {"chk": 2500.00}}
+        rent = self.stream(per_month_cents=180000, first_date="2026-09-01", next_date="2026-12-01", status="keep", group="Bills")
+        for seen, expected in ((rows[:1], ["Rent"]), (rows, [])):
+            result = health.compute(seen, [rent], accounts, [], balances, {}, date(2026, 12, 4))
+            self.assertEqual([e["name"] for e in result["bills"]["events"] if e.get("late")], expected)
+
+    def test_the_account_list_and_the_brief_say_it_is_late(self):
+        today = date(2026, 12, 4)
+        seen = {"as_of": str(today), "accounts": {"chk": 1450.00}}
+        bills = health.upcoming_bills([], [self.stream()], self.ACCOUNTS, seen, None, today)
+        outlook = health.account_outlook(bills, seen, self.ACCOUNTS, None, None, today)
+        chk = outlook["accounts"][0]
+        self.assertEqual((chk["items"][0]["late"], chk["items"][0]["due_date"], chk["items"][1]["late"]), (True, "2026-12-01", False))
+        self.assertEqual(chk["low"], {"date": "2026-12-04", "name": "Rent", "kind": "bill", "balance_after_cents": -35000,
+                                      "late": True, "due_date": "2026-12-01"})
+        spend = budget.pay_periods(bills, seen, self.ACCOUNTS, None, today)
+        self.assertEqual([i["late"] for i in spend["periods"][0]["items"]][:1], [True])
+        h = {"balances": {"as_of": str(today), "as_of_time": "2026-12-04T08:00:00", "source": "SimpleFIN"}, "bank": outlook,
+             "spend": spend, "budget": {}, "bills": bills, "nicknames": {}, "actions": [], "actions_hidden": []}
+        data = {"health": h, "accounts": [{"id": "chk", "name": "Example Checking 1111", "institution": "Example Bank", "type": "bank"}]}
+        text = brief.render(data, {"connected": False}, [], None, today, datetime(2026, 12, 4, 9))
+        self.assertIn("SHORT: this account would be at -$350.00 today, after Rent, late (due Dec 1).", text)
+        self.assertRegex(text, r"Today +-\$1,800\.00  Rent, late \(due Dec 1\) +leaves -\$350\.00")   # the account's list
+        self.assertRegex(text, r"Fri, Jan 1 +-\$1,800\.00  Rent  ")                                      # next month's isn't late
+
+
 if __name__ == "__main__":
     unittest.main()

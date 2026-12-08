@@ -648,7 +648,7 @@
       const box = el("details", { class: "acct" + (low ? " risk" : "") },
         el("summary", { class: "acct-head" }, ...head),
         items.length ? el("ul", { class: "acct-items" }, ...items.map(i => el("li", { class: (i.amount_cents > 0 ? "in" : "out") + (i.in_balance ? " counted" : "") },
-          el("span", { class: "what", text: itemName(i) }),
+          el("span", { class: "what", text: itemName(i), title: i.late ? i.note : "" }),
           el("span", { class: "amt", text: (i.amount_cents > 0 ? "+" : "−") + money(Math.abs(i.amount_cents)) }),
           el("span", { class: "when", text: i.date === b.from ? "Today" : weekday(i.date) }),
           el("span", { class: "bal" + (i.balance_after_cents < 0 ? " neg" : ""), text: i.in_balance ? "in your balance" : `leaves ${signed(i.balance_after_cents)}`,
@@ -960,6 +960,7 @@
     let n = e.name.replace(/\s*\.\.\.\d{4}/, "").replace(/\s*·\s*\$[\d,.]+/, "").replace(" (estimated)", "");
     if (e.kind === "card_payment") n = "Pay " + n.replace(" payment", "").replace("Capital One ", "").replace(" Business", "");
     if (e.kind === "pay") n = "Paycheck";
+    if (e.late) n += " (late)";   // its day has passed and it hasn't come out yet: still counted, as of today
     return n;
   }
 
@@ -1038,7 +1039,7 @@
         el("button", { class: "btn small", text: "Cancel it", attrs: { type: "button" }, on: { click: () => decide(e.stream_key, "cancel") } }));
       else if (e.stream_key && e.status !== "review") ctl.append(statusBadge(e.status === "cancel" ? "serious" : "ok", e.status === "cancel" ? "To cancel" : "Keeping"));
       const sub = ` · ${CAL_KIND[e.kind]} · ${shortAccount(e.account_id)}` + (e.varies ? " · amount varies" : "") +
-        (open ? " · not reviewed yet" : "") + (e.note && (e.kind === "due" || e.kind === "transfer" || e.in_balance) ? " · " + e.note : "");
+        (open ? " · not reviewed yet" : "") + (e.note && (e.kind === "due" || e.kind === "transfer" || e.in_balance || e.late) ? " · " + e.note : "");
       return el("li", { class: e.amount_cents > 0 ? "in" : "" },
         el("span", { class: "what" }, el("strong", { text: calName(e) }), el("span", { class: "muted small", text: sub })),
         ctl,
