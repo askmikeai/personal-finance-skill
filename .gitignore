@@ -5,11 +5,13 @@ inbox/
 statements/
 reports/
 demo/
+money-look.html
 *.db
 *.csv
 dashboard/icons/
 
 # Files your computer and your tools make
+dist/
 __pycache__/
 *.pyc
 .DS_Store

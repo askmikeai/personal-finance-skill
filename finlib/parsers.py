@@ -307,6 +307,12 @@ DEBIT_HEADERS = ("debit", "debits", "withdrawal", "withdrawals", "withdrawal amo
                  "money out", "charges", "amount debit")
 CREDIT_HEADERS = ("credit", "credits", "deposit", "deposits", "deposit amount", "credit amount",
                   "money in", "payments", "amount credit")
+# Some banks write every amount as a positive number and say which way it went in a column of its own.
+DIRECTION_HEADERS = ("transaction type", "type", "debit/credit", "credit/debit", "dr/cr", "cr/dr",
+                     "credit debit indicator")
+MONEY_OUT = {"debit", "dr", "d", "withdrawal"}
+MONEY_IN = {"credit", "cr", "c", "deposit"}
+BALANCE_LINE = re.compile(r"^(beginning|ending|opening|closing) balance\b", re.I)
 
 
 def _first(names: list[str], candidates) -> int | None:
@@ -326,11 +332,12 @@ def parse_generic(rows):
         if dcol is None or tcol is None or (acol is None and (out_col is None or in_col is None)):
             continue
         ccol = _first(names, ("category", "transaction category"))
+        way_col = _first(names, DIRECTION_HEADERS) if acol is not None else None
 
         def cell(r, j):
             return r[j].strip() if j is not None and j < len(r) else ""
 
-        out = []
+        out, ways = [], []
         for r in rows[i + 1:]:
             d = parse_date(cell(r, dcol))
             if not d:
@@ -342,7 +349,15 @@ def parse_generic(rows):
             else:
                 amount = abs(parse_money(cell(r, in_col)) or 0) - abs(parse_money(cell(r, out_col)) or 0)
             out.append(RawTxn(d, cell(r, tcol), amount, bank_category=cell(r, ccol) or None))
-        return out, acol is None   # separate in/out columns means the sign is certain
+            ways.append(cell(r, way_col).lower())
+        # The column decides only when every row has a Debit or Credit and no amount is signed already.
+        by_column = (way_col is not None and bool(out) and all(w in MONEY_OUT or w in MONEY_IN for w in ways)
+                     and all(t.amount_cents >= 0 for t in out))
+        if by_column:
+            for t, w in zip(out, ways):
+                if w in MONEY_OUT:
+                    t.amount_cents = -t.amount_cents
+        return out, acol is None or by_column   # the file itself says which way each amount went
     return None
 
 
@@ -418,6 +433,8 @@ def _validate_rows(rows: list[list[str]], fmt: str) -> None:
     def cells(row, indices):
         return [row[i] if i < len(row) else "" for i in indices]
 
+    text_column = next((col[name] for name in DESC_HEADERS if name in col), None) if fmt == "generic" and expected_columns else None
+
     last_transaction = max((index for index in range(start, len(rows))
                             if any(parse_date(value) for value in cells(rows[index], dates))), default=start - 1)
     errors = []
@@ -439,6 +456,8 @@ def _validate_rows(rows: list[list[str]], fmt: str) -> None:
             continue
         values = cells(row, amounts)
         populated = [value for value in values if value.strip()]
+        if not populated and text_column is not None and BALANCE_LINE.match(cells(row, [text_column])[0].strip()):
+            continue    # "Beginning balance as of ...": a statement line, not a transaction
         if not populated or any(parse_money(value) is None for value in populated):
             errors.append(f"row {index + 1}: invalid or missing amount")
     if errors:
