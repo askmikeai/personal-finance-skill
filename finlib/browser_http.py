@@ -2,7 +2,8 @@
 
 The phone page runs this program in the browser (docs/phone-page.md). There only the browser can make a request.
 install() gives simplefin a sender that asks the browser, with the same promises as the usual one: only https,
-only simplefin.org, and no error message that could carry the login.
+only simplefin.org, and no error message that could carry the login. One promise is new: the page checks at
+start-up that the browser is applying its rules (phone/worker.mjs), and unless that check passed, nothing is sent.
 
 What a browser adds, and this follows:
 - It reads a web address its own way, so the address is checked a second time as the browser reads it.
@@ -19,6 +20,9 @@ LIMIT = 20_000_000
 UNREACHABLE = "Couldn't reach SimpleFIN. Check your internet connection and try again."
 NOT_SIMPLEFIN = "That doesn't look like a SimpleFIN address (it must be an https://…simplefin.org link)."
 MOVED = "SimpleFIN answered from an address this page does not trust, so the answer was thrown away. Try again later."
+NO_RULES = "This browser is not applying the page's safety rules, so bank sync is switched off here."
+
+_rules_on = False    # what the page's check of its own rules found. install() sets it; send() sends nothing without it.
 
 
 def _browser_url(url: str) -> tuple[str, str, str, str, str]:
@@ -43,6 +47,8 @@ def send(req, timeout: int = 90, *, xhr_factory=None, parse_url=None) -> bytes:
 
     req is the urllib Request simplefin built. Its address may hold the setup token, and its Authorization header
     the login, so nothing from it, and nothing the browser says about it, is ever put in an error."""
+    if _rules_on is not True:
+        raise SimpleFinError(NO_RULES)
     parse_url = parse_url or _browser_url
     python_host = (simplefin._checked(req.full_url).hostname or "").lower()
     try:
@@ -86,6 +92,10 @@ def send(req, timeout: int = 90, *, xhr_factory=None, parse_url=None) -> bytes:
     return text.encode("utf-8")
 
 
-def install() -> None:
-    """Called once by the phone page when the program starts inside a browser."""
+def install(rules_on: bool = False) -> None:
+    """Called once by the phone page when the program starts inside a browser.
+
+    rules_on is what the page's check of its own rules found. Only True lets a request out."""
+    global _rules_on
+    _rules_on = rules_on is True
     simplefin._browser_send = send

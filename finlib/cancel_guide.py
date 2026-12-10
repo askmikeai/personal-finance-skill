@@ -82,6 +82,11 @@ _GUIDE: list[tuple[str, str, str, str | None, str | None]] = [
 _COMPILED = [(re.compile(p), t, how, url, src) for p, t, how, url, src in _GUIDE]
 
 
+def addresses() -> list[str]:
+    """Every web address these steps can send someone to."""
+    return sorted({url for _, _, _, url, _ in _GUIDE if url} | {PAYPAL_URL})
+
+
 def lookup(key: str, via_paypal: bool = False) -> dict:
     """Return {type, how, url, source, known} for a recurring-charge key such as 'netflix' or 'godaddy|999'."""
     base = key.split("|")[0]

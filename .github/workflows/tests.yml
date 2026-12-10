@@ -33,6 +33,7 @@ jobs:
           node --check phone/app.js
           node --check phone/worker.mjs
           node --check phone/engine.mjs
+          node --check phone/screen.mjs
       - name: Test financial dashboard rendering when present
         if: ${{ hashFiles('tests/test_financial_dashboard.js') != '' }}
         run: node --test tests/test_financial_dashboard.js tests/test_sync_messages.js
@@ -55,6 +56,22 @@ jobs:
       - run: npm run test:browser
       - name: Test the phone page in Chrome's engine and in Safari's
         run: npm run test:phone
+
+  phone-build:
+    # The build the publishing workflow makes (.github/workflows/pages.yml), so a change that would stop a publish
+    # shows here first. Nothing is published from this.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --ignore-scripts
+      - name: Build the page as it is published, from exactly this commit
+        run: python phone/build.py --exact --commit "$GITHUB_SHA" --origin https://example.github.io --repo-url "https://github.com/$GITHUB_REPOSITORY" --out dist/phone
 
   phone-mac:
     # Safari's engine as Apple's own system runs it, the nearest thing here to an iPhone.

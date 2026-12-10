@@ -59,7 +59,17 @@ def send(request, browser, parse=as_browser):
     return browser_http.send(request, 30, xhr_factory=browser, parse_url=parse)
 
 
+def rules_on(case: unittest.TestCase, value=True) -> None:
+    """Say what the page's check of its own rules found, for one test."""
+    patcher = mock.patch.object(browser_http, "_rules_on", value)
+    patcher.start()
+    case.addCleanup(patcher.stop)
+
+
 class Send(unittest.TestCase):
+    def setUp(self):
+        rules_on(self)
+
     def test_the_setup_token_goes_as_a_bare_post(self):
         # Anything more (a header, a body) and the browser first asks SimpleFIN's leave, which SimpleFIN refuses.
         browser = Browser(text=ACCESS)
@@ -180,6 +190,7 @@ class Installed(unittest.TestCase):
 
     def setUp(self):
         self.addCleanup(setattr, simplefin, "_browser_send", None)
+        self.addCleanup(setattr, browser_http, "_rules_on", False)
         self.browser = Browser()
         for name, stand_in in (("_browser_request", self.browser), ("_browser_url", as_browser)):
             patcher = mock.patch.object(browser_http, name, stand_in)
@@ -188,11 +199,11 @@ class Installed(unittest.TestCase):
 
     def test_nothing_changes_on_a_computer_until_it_is_installed(self):
         self.assertIsNone(simplefin._browser_send)
-        browser_http.install()
+        browser_http.install(True)
         self.assertIs(simplefin._browser_send, browser_http.send)
 
     def test_connect_then_read_through_the_browser(self):
-        browser_http.install()
+        browser_http.install(True)
         self.browser.responseText = ACCESS
         self.assertEqual(simplefin.claim(TOKEN), ACCESS)
         self.assertEqual(self.browser.asked, [("open", "POST", CLAIM, False), ("send",)])
@@ -209,17 +220,44 @@ class Installed(unittest.TestCase):
         self.assertEqual(sent, ("send",))
 
     def test_a_used_token_is_explained(self):
-        browser_http.install()
+        browser_http.install(True)
         self.browser.status = 403
         with self.assertRaises(SimpleFinError) as caught:
             simplefin.claim(TOKEN)
         self.assertIn("already used", str(caught.exception))
 
     def test_the_computer_sender_is_not_touched_when_the_browser_one_is_in(self):
-        browser_http.install()
+        browser_http.install(True)
         self.browser.responseText = "{}"
         with mock.patch.object(urllib.request, "build_opener", side_effect=AssertionError("the computer's sender was used")):
             self.assertEqual(simplefin.fetch(ACCESS), {})
+
+    def test_nothing_is_sent_unless_the_page_found_its_rules_on(self):
+        # The page checks at start-up that the browser applies its rules (phone/worker.mjs). Anything but a plain
+        # yes, and neither the setup token nor the key leaves: the browser is never even asked.
+        self.browser.responseText = ACCESS
+        for found in ((), (False,), (None,), (1,), ("true",), ("yes",), ([True],)):
+            browser_http.install(*found)
+            for ask in (lambda: simplefin.claim(TOKEN), lambda: simplefin.fetch(ACCESS), lambda: simplefin.fetch(ACCESS, balances_only=True)):
+                with self.assertRaises(SimpleFinError) as caught:
+                    ask()
+                self.assertEqual(str(caught.exception), browser_http.NO_RULES, found)
+                for secret in SECRETS:
+                    self.assertNotIn(secret, str(caught.exception))
+            self.assertEqual((self.browser.made, self.browser.asked), (0, []), found)
+        with mock.patch.object(urllib.request, "build_opener", side_effect=AssertionError("the computer's sender was used")):
+            with self.assertRaises(SimpleFinError):
+                simplefin.fetch(ACCESS)    # and it does not fall back to a sender the browser's rules would not cover
+
+    def test_a_check_that_fails_later_switches_sending_off_again(self):
+        browser_http.install(True)
+        self.browser.responseText = ACCESS
+        self.assertEqual(simplefin.claim(TOKEN), ACCESS)
+        browser_http.install(False)
+        self.browser.asked.clear()
+        with self.assertRaises(SimpleFinError):
+            simplefin.claim(TOKEN)
+        self.assertEqual(self.browser.asked, [])
 
 
 class Addresses(unittest.TestCase):

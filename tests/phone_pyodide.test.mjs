@@ -48,7 +48,7 @@ before(async () => {
 import json, sys
 sys.path.insert(0, "/app")
 from finlib import browser_http, phone, simplefin
-browser_http.install()
+browser_http.install(True)
 app = phone.Phone("/keep", "/session", build={"repo": "https://github.com/example/money"})
 `);
   run = (code) => pyodide.runPython(code);
@@ -130,6 +130,40 @@ test("a bank request goes out through the browser, with the login and nothing el
   assert.equal(asked[0][2].includes("made-up-password"), false, "the login is not part of the address");
   assert.deepEqual(asked[1], ["header", "Authorization", "Basic " + Buffer.from("made-up-user:made-up-password-9f3").toString("base64")]);
   assert.deepEqual(asked[2], ["send"]);
+});
+
+test("nothing goes to a bank unless the page found its rules on", () => {
+  // phone/engine.mjs hands Python what the page's check found, as JavaScript's true or false. Only a real yes counts.
+  const claim = Buffer.from("https://beta-bridge.simplefin.org/simplefin/claim/MADE-UP-TOKEN-7c1").toString("base64");
+  const access = "https://made-up-user:made-up-password-9f3@beta-bridge.simplefin.org/simplefin";
+  const tried = (code) => run(`
+try:
+    ${code}
+    said = "it was sent"
+except simplefin.SimpleFinError as e:
+    said = str(e)
+said
+`);
+  answer = { status: 200, text: access };
+  try {
+    for (const found of [false, null, undefined, 1, "true", {}]) {
+      pyodide.globals.set("_found", found);
+      run("browser_http.install(_found)");
+      asked.length = 0;
+      for (const code of [`simplefin.claim(${JSON.stringify(claim)})`, `simplefin.fetch(${JSON.stringify(access)})`]) {
+        const said = tried(code);
+        assert.match(said, /not applying the page's safety rules, so bank sync is switched off here/, String(found));
+        assert.equal(said.includes("made-up-password"), false);
+      }
+      assert.deepEqual(asked, [], `with ${String(found)}, the browser is never asked to send anything`);
+    }
+    pyodide.globals.set("_found", true);
+    run("browser_http.install(_found)");
+    assert.equal(tried(`simplefin.claim(${JSON.stringify(claim)})`), "it was sent");
+    assert.equal(asked.length, 2);
+  } finally {
+    run("browser_http.install(True)");
+  }
 });
 
 test("what goes wrong on the way comes back in plain words, without the key", () => {

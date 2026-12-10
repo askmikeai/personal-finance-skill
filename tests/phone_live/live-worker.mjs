@@ -43,24 +43,28 @@ def live(token, rules_on):
     return json.dumps(steps)
 `;
 
+// The same check the phone page makes (phone/worker.mjs): a request the rules forbid is refused, and one they allow works.
 async function rulesAreOn() {
-  try {
-    await fetch("data:text/plain,rules-check");
-    return false;
-  } catch {
-    return true;
-  }
+  const arrives = async (address, options) => {
+    try {
+      return (await fetch(address, options)).ok;
+    } catch {
+      return false;
+    }
+  };
+  if (await arrives("data:text/plain,rules-check")) return false;
+  return (await arrives(new URL("../config.mjs", import.meta.url), { cache: "force-cache" })) ? true : null;
 }
 
 try {
   const rulesOn = await rulesAreOn();
-  const engine = await startEngine({ base: new URL("../", import.meta.url) });
+  const engine = await startEngine({ base: new URL("../", import.meta.url), rulesOn });
   engine.pyodide.runPython(PROGRAM);
   const live = engine.pyodide.globals.get("live");
   self.onmessage = (event) => {
     let steps;
     try {
-      steps = JSON.parse(live(String(event.data.token), rulesOn));
+      steps = JSON.parse(live(String(event.data.token), rulesOn === true));
     } catch {
       steps = [{ name: "Run the check", ok: false, detail: "the program stopped" }];
     }

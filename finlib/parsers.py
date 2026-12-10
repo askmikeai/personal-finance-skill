@@ -504,5 +504,5 @@ def parse_file(path: str | Path, account_type: str, *, amount_sign: int | None =
             for t in txns:
                 t.amount_cents = -t.amount_cents
         return "generic", txns
-    preview = "\n".join(", ".join(r) for r in rows[:3])
+    preview = "\n".join(line if len(line) <= 200 else line[:200] + "…" for line in (", ".join(r) for r in rows[:3]))
     raise UnknownFormat(f"no date/description/amount columns found. First lines:\n{preview}")

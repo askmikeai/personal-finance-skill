@@ -5,7 +5,8 @@
 
    This is the one test that talks to an outside service, so it is run by hand and on a schedule, not on every
    change. The bank is SimpleFIN's made-up one, with the demo token their developer page hands out. It checks what
-   no made-up browser can: that SimpleFIN answers a web page at all, with the page's rules switched on.
+   no made-up browser can: that SimpleFIN answers a web page at all, under the phone page's rules with SimpleFIN
+   added to them. (The phone page's own rules do not let it reach SimpleFIN until bank sync is built.)
    The same page can be opened by hand, for instance in a phone simulator: start `python tests/phone_fixture.py
    --port 8767` and open http://localhost:8767/personal-finance-skill/live/ */
 const assert = require("node:assert/strict");

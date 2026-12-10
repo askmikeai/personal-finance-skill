@@ -1,13 +1,17 @@
 // The screen side of the page. It shows what the worker sends back and tells the worker what was tapped.
 // Every screen's words come from Python (finlib/phone_page.py). This file only moves them around.
 import config from "./config.mjs";
+import { screenFrom } from "./screen.mjs";
 
 const screen = document.getElementById("screen");
 const busyBox = document.getElementById("busy");
 const busyText = document.getElementById("busy-text");
+const busyStop = document.getElementById("busy-stop");
 const MAX_FILE = 20_000_000;   // the same limits as finlib/phone.py
+const MAX_TOTAL = 40_000_000;
 const MAX_FILES = 40;
 const BOOT_WAIT = 90_000;      // ms before saying the start is slow
+const SLOW_WORK = 15_000;      // ms of working before the page offers to stop
 
 // A screen made here, for when Python cannot start and so cannot make one.
 function plain(title, paragraphs, { link = "", again = false } = {}) {
@@ -52,6 +56,14 @@ function cannotRun() {
 
 function didNotLoad() {
   plain("The page did not finish loading", ["Part of it did not arrive. Check your connection, then try again."], { again: true });
+}
+
+// A screen arrived holding something no screen of this page uses (screen.mjs). None of it was shown.
+function stopped() {
+  plain("The page stopped itself",
+    ["It was about to show a screen holding something this page never uses, so it showed nothing instead. Your files were not sent anywhere.",
+      "Try again. If it happens again with the same files, please report it here:"],
+    { link: config.repo, again: true });
 }
 
 // ---------------------------------------------------------------- the worker
@@ -135,9 +147,20 @@ function send(cmd, args, files) {
 
 // ---------------------------------------------------------------- showing a screen
 
+let slowTimer = 0;
+
 function setBusy(on, words = "") {
   busyBox.hidden = !on;
   busyText.textContent = words || "Working…";
+  // Python runs away from the screen, so the screen can still offer a way out of work that never finishes.
+  clearTimeout(slowTimer);
+  busyStop.hidden = true;
+  if (on) {
+    slowTimer = setTimeout(() => {
+      busyText.textContent = "Still working. Large files take longer. If it never finishes, stop and start over.";
+      busyStop.hidden = false;
+    }, SLOW_WORK);
+  }
   screen.setAttribute("aria-busy", on ? "true" : "false");
   for (const control of screen.querySelectorAll("button, input, select")) control.disabled = on;
 }
@@ -154,11 +177,18 @@ function trouble(text) {
   window.scrollTo(0, 0);
 }
 
+let links = new Set();   // the outside addresses a screen may link to, as the program listed them when it started
 let deep = false;      // true while a screen other than the first is showing: one step of the phone's Back is in use
 let skipPop = false;   // true while a step back that this page made itself is on its way
 
+// Puts a screen up. False when the screen was refused, and a plain notice went up in its place.
 function show(out) {
-  screen.innerHTML = out.html;
+  const made = screenFrom(out.html, links);
+  if (!made) {
+    stopped();
+    return false;
+  }
+  screen.replaceChildren(made);
   // The page's rules forbid styles written into the markup, so a bar's width arrives as data and is set here.
   for (const bar of screen.querySelectorAll("[data-w]")) {
     const width = Number(bar.dataset.w);
@@ -180,6 +210,7 @@ function show(out) {
     deep = true;
     history.pushState({ deep: true }, "");
   }
+  return true;
 }
 
 async function run(cmd, args = {}, files = null, words = "") {
@@ -196,7 +227,8 @@ async function run(cmd, args = {}, files = null, words = "") {
     setBusy(false);
   }
   if (!out.ok) return trouble(out.error);
-  show(out);
+  if (cmd === "start" && Array.isArray(out.links)) links = new Set(out.links.filter((address) => typeof address === "string"));
+  if (!show(out)) return;
   if (cmd === "start") readyMs = Math.round(performance.now());    // performance.now() counts from the page being opened
   else if (LOOKS.has(cmd)) lookMs = Math.round(performance.now() - began);
 }
@@ -231,6 +263,10 @@ async function submit(form) {
     if (picked.length > MAX_FILES) return trouble(`That is ${picked.length} files. This page reads up to ${MAX_FILES} at a time.`);
     const big = picked.find((file) => file.size > MAX_FILE);
     if (big) return trouble(`"${big.name}" is larger than this page can read (20 MB). Export a shorter stretch of time.`);
+    // Checked before any file is opened: together they all have to fit in this page's memory.
+    if (picked.reduce((sum, file) => sum + file.size, 0) > MAX_TOTAL) {
+      return trouble("Together those files are larger than this page can read (40 MB). Pick fewer, or export a shorter stretch of time.");
+    }
     try {
       files = await Promise.all(picked.map(async (file) => ({ name: file.name, data: await file.arrayBuffer() })));
     } catch {
@@ -269,6 +305,8 @@ screen.addEventListener("click", (event) => {
   const button = event.target.closest("button[data-cmd]");
   if (button && !button.disabled) run(button.dataset.cmd, {}, null, button.dataset.busy || "");
 });
+
+busyStop.addEventListener("click", () => location.reload());   // the worker, and whatever it is stuck on, goes with the page
 
 screen.addEventListener("submit", (event) => {
   const form = event.target.closest("form[data-cmd]");

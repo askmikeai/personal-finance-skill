@@ -10,13 +10,14 @@ import sys
 import tempfile
 import unittest
 from collections import Counter
+from html.parser import HTMLParser
 from pathlib import Path
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from finlib import demo, look, phone, phone_page  # noqa: E402
+from finlib import cancel_guide, demo, look, phone, phone_page  # noqa: E402
 
 TODAY = "2026-12-10"
 # A bank file whose name and whose payee are both written as code.
@@ -33,6 +34,43 @@ CARD = "Date,Description,Amount\n" + "".join(
 def text_of(html: str) -> str:
     """The words on a screen, as a person reads them."""
     return re.sub(r"\s+", " ", html_text.unescape(re.sub(r"<[^>]+>", " ", html)))
+
+
+def allowed_on_a_screen() -> dict[str, list[str]]:
+    """The page's own list of what a screen may hold: {tag: [attributes]}, read from phone/screen.mjs."""
+    source = (ROOT / "phone" / "screen.mjs").read_text(encoding="utf-8")
+    found = re.search(r"/\* allowed:start \*/(.*?)/\* allowed:end \*/", source, re.DOTALL)
+    return json.loads(found.group(1))
+
+
+class Pieces(HTMLParser):
+    """Every tag on a screen with the attributes it carries."""
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.found: list[tuple[str, dict]] = []
+        self.other: list[str] = []
+
+    def handle_starttag(self, tag, attrs):
+        self.found.append((tag, dict(attrs)))
+
+    handle_startendtag = handle_starttag
+
+    def handle_comment(self, data):
+        self.other.append("comment")
+
+    def handle_decl(self, decl):
+        self.other.append("declaration")
+
+    def handle_pi(self, data):
+        self.other.append("instruction")
+
+
+def pieces(html: str) -> Pieces:
+    parser = Pieces()
+    parser.feed(html)
+    parser.close()
+    return parser
 
 
 def can_hold(folder: Path, name: str) -> bool:
@@ -88,6 +126,33 @@ class Start(PhoneCase):
         p = phone.Phone(self.root / "keep", self.root / "session")
         self.assertTrue(p.handle("start", {"can_save": True})["ok"])
         self.assertEqual(p.info["storage"], "off")
+
+    def test_a_note_of_another_shape_is_not_believed_and_is_written_over(self):
+        # Whatever is found where the note is kept, the page starts. Anything but this page's own note counts as none.
+        note = self.root / "keep" / phone.NOTE
+        for found in ("[]", '"x"', "null", "123", "true", "1.5", '{"visits": "7"}', '{"visits": true}', '{"visits": -3}',
+                      '{"visits": 1.5}', '{"visits": [1]}', '{"visits": null}', "{}", '[{"visits": 9}]'):
+            note.write_text(found, encoding="utf-8")
+            p = phone.Phone(self.root / "keep", self.root / "session")
+            out = p.handle("start", {"can_save": True, "today": TODAY})
+            self.assertTrue(out["ok"], f"{found}: {p.last_error}")
+            self.assertEqual((p.info["storage"], p.info["visits"]), ("first", 1), found)
+            self.assertEqual(json.loads(note.read_text(encoding="utf-8")), {"visits": 1, "last": TODAY}, found)
+
+    def test_the_first_screen_says_so_when_the_browser_is_not_applying_the_rules(self):
+        on = self.new_phone(protected=True).handle("home")["html"]
+        self.assertNotIn("safety rules", on)
+        off = text_of(self.new_phone(protected=False).handle("home")["html"])
+        self.assertIn("This browser is not applying this page's safety rules.", off)
+        self.assertIn("the page still sends them nowhere, but the browser is not enforcing that here.", off)
+        for unknown in (None, "yes", 1, "true"):
+            words = text_of(self.new_phone(protected=unknown).handle("home")["html"])
+            self.assertIn("The page could not check its safety rules in this browser.", words, repr(unknown))
+        # It stays there on every return to the first screen, next to whatever else that screen has to say.
+        p = self.new_phone(protected=False)
+        words = text_of(p.handle("forget")["html"])
+        self.assertIn("This browser is not applying this page's safety rules.", words)
+        self.assertIn("Those files are forgotten.", words)
 
     def test_the_first_screen_says_what_it_is_and_what_it_cannot_do_yet(self):
         out = self.phone.handle("home")
@@ -226,6 +291,35 @@ class OwnFiles(PhoneCase):
         self.assertIn('"big.csv" is larger than this page can read', text_of(out["html"]))
         self.assertEqual(self.phone.files, [])
 
+    def test_the_files_together_have_a_limit_too(self):
+        # Every picked file is held in the page's memory at once, so many files under the limit can still be too much.
+        with mock.patch.object(phone, "MAX_TOTAL", len(CARD) * 2 + 10):
+            self.assertTrue(self.pick([("a.csv", CARD), ("b.csv", CARD)])["ok"])
+            self.assertEqual(len(self.phone.files), 2)
+            out = self.pick([("a.csv", CARD), ("b.csv", CARD), ("c.csv", CARD)])
+        self.assertIn("Together those files are larger than this page can read", text_of(out["html"]))
+        self.assertEqual(self.phone.files, [])
+        self.assertFalse(self.phone.files_dir.exists())
+        self.assertFalse(self.phone.incoming.exists())
+        self.assertLessEqual(phone.MAX_FILE, phone.MAX_TOTAL)
+
+    def test_a_file_that_is_not_a_bank_file_shows_only_the_start_of_its_lines(self):
+        wide = ",".join(["x" * 100_000] * 8)    # one line of 800,000 letters, each field short enough to be read
+        out = self.pick([("wide.csv", f"{wide}\n{wide}\n{wide}\n")])
+        self.assertTrue(out["ok"], self.phone.last_error)
+        self.assertIn("wide.csv could not be read", text_of(out["html"]))
+        self.assertIn("x" * 200 + "…", out["html"])
+        self.assertNotIn("x" * 201, out["html"])
+        self.assertLess(len(out["html"]), 4000, "a screen does not grow with the file that could not be read")
+
+    def test_picked_files_are_never_left_behind_when_taking_them_fails(self):
+        with mock.patch.object(phone.shutil, "move", side_effect=RuntimeError("the phone ran out of room")):
+            out = self.pick([("a.csv", CARD), ("b.csv", CARD)])
+        self.assertEqual(out, {"ok": False, "error": phone.BROKEN})
+        self.assertEqual(self.phone.files, [])
+        self.assertFalse(self.phone.incoming.exists())
+        self.assertFalse(self.phone.files_dir.exists())
+
 
 class Hostile(PhoneCase):
     def test_a_name_and_a_payee_written_as_code_are_shown_as_plain_words(self):
@@ -259,6 +353,26 @@ class Hostile(PhoneCase):
         self.assertFalse((self.root / "outside.csv").exists())
         self.assertEqual(sorted(p.name for p in self.phone.files_dir.iterdir()), ["outside (2).csv", "outside.csv"])
 
+    def test_a_name_that_is_not_valid_text_is_still_read(self):
+        # JavaScript can hand over a name holding half of a character pair. No file system takes that as a name.
+        for name in ("bad\ud83dname.csv", "\udc00", "\ud800\ud800.csv"):
+            out = self.pick([(name, CARD)])
+            self.assertTrue(out["ok"], self.phone.last_error)
+            self.assertIn("A quick look at your money", out["html"])
+            kept = self.phone.files[0]["name"]
+            self.assertNotRegex(kept, "[\ud800-\udfff]")
+            kept.encode("utf-8")
+            json.loads(self.phone.handle_json("look_again", "{}"))["html"].encode("utf-8")
+
+    def test_forgetting_also_forgets_what_went_wrong(self):
+        # An error's own words can quote a file. They are kept for the tests, and not after the files are forgotten.
+        self.pick([("card.csv", CARD)])
+        with mock.patch.object(phone.look, "run", side_effect=RuntimeError("STREAMBOX MONTHLY -13.49")):
+            self.assertEqual(self.phone.handle("look_again", {}), {"ok": False, "error": phone.BROKEN})
+        self.assertIn("STREAMBOX", self.phone.last_error)
+        self.phone.handle("forget")
+        self.assertEqual(self.phone.last_error, "")
+
     def test_an_error_is_never_shown_in_its_own_words(self):
         with mock.patch.object(phone.demo, "build_events", side_effect=RuntimeError("secret words from inside")):
             out = self.phone.handle("demo")
@@ -284,6 +398,83 @@ class Screens(PhoneCase):
         self.assertEqual(named - set(self.phone._commands), set())
         self.assertGreaterEqual(named, {"demo", "look", "look_again", "forget", "computer", "about", "home"})
 
+    def every_screen(self) -> dict[str, str]:
+        """One of each screen the program can make, with hostile files among those picked."""
+        made: dict[str, str] = {}
+
+        def keep(name: str, out: dict) -> None:
+            self.assertTrue(out["ok"], f"{name}: {self.phone.last_error}")
+            made[name] = out["html"]
+
+        for cmd in ("home", "demo", "computer", "about"):
+            keep(cmd, self.phone.handle(cmd))
+        keep("about, with speeds", self.phone.handle("about", {"ready_ms": 3210, "look_ms": 900}))
+        keep("own files", self.pick([(AMPERSAND_NAME, CODE_FILE), ("card.csv", CARD),
+                                     ("rules.json", json.dumps({"rules": [
+                                         {"match": "STREAMBOX", "name": "<b>Streambox</b> <meta http-equiv=refresh>", "category": "Streaming & Media"},
+                                         {"match": "<img src=x>", "name": "Skipped", "category": "<script>"}]}))]))
+        self.assertIn("&lt;b&gt;Streambox&lt;/b&gt;", made["own files"], "a rule's own name reaches the screen, as plain words")
+        keep("read another way", self.phone.handle("look_again", {"kind:0": "credit", "sign:1": "positive", "separate": "on"}))
+        folder = self.root / "made-up"
+        demo.write_csvs(folder, demo.build_events())
+        keep("a year of files", self.pick([(f.name, f.read_text(encoding="utf-8")) for f in sorted(folder.rglob("*.csv"))]))
+        keep("forgotten", self.phone.handle("forget"))
+        keep("not a bank file", self.pick([("<script>alert(1)</script>.csv", "<meta http-equiv=refresh content=0>,<a href=x>\n1,2\n")]))
+        keep("rules alone", self.pick([("rules.json", '{"rules": []}')]))
+        keep("broken rules", self.pick([("card.csv", CARD), ("rules.json", "{not json <img src=x>")]))
+        keep("too many", self.phone.handle("look", {"files": [{"slot": n, "name": f"{n}.csv"} for n in range(phone.MAX_FILES + 1)]}))
+        keep("nothing picked", self.phone.handle("look", {}))
+        for protected in (False, None):
+            other = self.new_phone(protected=protected, can_save=False)
+            keep(f"home, rules {protected}", other.handle("home"))
+            keep(f"about, rules {protected}", other.handle("about"))
+        return made
+
+    def test_every_screen_holds_only_what_the_page_lets_through(self):
+        # phone/screen.mjs shows a screen only if every tag and attribute on it is on its list. This is that list,
+        # held against every screen the program makes, so a new piece is added there on purpose and not by accident.
+        allowed = allowed_on_a_screen()
+        listed = phone_page.links(self.phone.info)
+        used: dict[str, set[str]] = {}
+        for name, html in self.every_screen().items():
+            found = pieces(html)
+            self.assertEqual(found.other, [], name)
+            for tag, attributes in found.found:
+                self.assertIn(tag, allowed, f"{name}: <{tag}> is not on the list in phone/screen.mjs")
+                self.assertLessEqual(set(attributes), set(allowed[tag]), f"{name}: <{tag}> carries an attribute that is not on the list")
+                used.setdefault(tag, set()).update(attributes)
+                if tag == "a":
+                    self.assertEqual((attributes.get("target"), attributes.get("rel")), ("_blank", "noopener noreferrer"), name)
+                    self.assertIn(attributes.get("href"), ("NOTICE.txt", *listed), f"{name}: a link to an address the program did not list")
+                if "data-share" in attributes:
+                    self.assertIn(attributes["data-share"], listed, name)
+                if tag == "input":
+                    self.assertIn(attributes.get("type"), ("file", "checkbox"), name)
+                if tag == "button":
+                    self.assertIn(attributes.get("type"), ("button", "submit"), name)
+                if "id" in attributes:
+                    self.assertEqual((tag, attributes["id"]), ("section", "reread"), name)
+        # And nothing is on the list that no screen uses: the list stays as short as the screens are.
+        self.assertEqual({tag: sorted(attributes) for tag, attributes in used.items()}, {tag: sorted(a) for tag, a in allowed.items()},
+                         "phone/screen.mjs lets through a tag or attribute that no screen uses. Take it off the list.")
+
+    def test_the_page_is_told_every_address_a_screen_can_link_to(self):
+        # The page shows no screen holding a link to anywhere else, so a link cannot be slipped in by a file.
+        out = phone.Phone(self.root / "keep", self.root / "session", build={"repo": "https://github.com/example/money"}).handle("start", {})
+        self.assertEqual(out["links"], phone_page.links({"repo": "https://github.com/example/money"}))
+        self.assertIn("https://github.com/example/money", out["links"])
+        self.assertGreater(len(out["links"]), 20)
+        for address in out["links"]:
+            self.assertRegex(address, r"^https://[a-z0-9.-]+(/[A-Za-z0-9._~/?=&%#+-]*)?$", "plain https, with nothing a file could have written")
+        self.assertNotIn("links", self.phone.handle("home"), "it is said once, at the start")
+        # Every cancel page the look can show is on it, whatever the charge is called and however it is paid.
+        table = {entry[3] for entry in cancel_guide._GUIDE if entry[3]}
+        self.assertLessEqual(table | {cancel_guide.PAYPAL_URL}, set(out["links"]))
+        for key in ("netflix", "spotify", "godaddy|999", "no such merchant", "rent"):
+            for via_paypal in (False, True):
+                url = cancel_guide.lookup(key, via_paypal).get("url")
+                self.assertTrue(url is None or url in out["links"], (key, via_paypal, url))
+
     def test_the_computer_screen_names_the_real_address(self):
         html = self.phone.handle("computer")["html"]
         self.assertIn('href="https://github.com/example/money"', html)
@@ -294,6 +485,8 @@ class Screens(PhoneCase):
     def test_the_about_screen_says_what_is_true_on_this_phone(self):
         words = text_of(self.phone.handle("about")["html"])
         self.assertIn("This browser is applying the page's safety rules.", words)
+        self.assertIn("the browser refuses any request this page makes to anywhere but this site", words)
+        self.assertNotIn("SimpleFIN.", words.split("Saving on this phone")[0], "this version's rules do not let the page reach SimpleFIN")
         self.assertIn("This looks like a first visit", words)
         self.assertIn("Not affiliated with SimpleFIN or any bank.", words)
         self.assertIn("Version 9.9 · abc1234.", words)
@@ -304,7 +497,10 @@ class Screens(PhoneCase):
         self.assertIn("This browser is not applying the page's safety rules.", words)
         self.assertIn("Bank sync will stay switched off in this browser.", words)
         self.assertIn("This browser will not let the page save anything.", words)
-        self.assertIn("The safety rules were not checked", text_of(self.new_phone(protected="yes").handle("about")["html"]))
+        for unknown in (None, "yes", 1):
+            words = text_of(self.new_phone(protected=unknown).handle("about")["html"])
+            self.assertIn("The page could not check whether this browser is applying its safety rules.", words, repr(unknown))
+            self.assertIn("Bank sync stays switched off until the check passes.", words)
 
     def test_the_about_screen_shows_the_speed_the_page_measured(self):
         plain = self.phone.handle("about")["html"]

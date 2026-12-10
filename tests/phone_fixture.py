@@ -14,6 +14,7 @@ For the tests it also has:
 - /__test__/trap                  that list. /__test__/trap/reset empties it.
 - /__test__/frame.html            a page that tries to show the phone page inside a frame.
 - /personal-finance-skill/live/   a page that makes a real round trip to SimpleFIN's demo bank (tests/phone_live/).
+                                  It is the one page here whose rules let it reach SimpleFIN. The phone page's do not.
 - /__test__/demo-token            a fresh setup token for that made-up bank, from SimpleFIN's developer page.
 - a folder of made-up bank files to pick, named in the JSON line.
 """
@@ -67,7 +68,7 @@ def site(origin: str) -> dict[str, tuple[str, bytes]]:
                     raise RuntimeError("index.html does not hold its rules in the one place the tests expect.")
             out[prefix + name] = (TYPES[Path(name).suffix], data)
         out[prefix] = out[prefix + "index.html"]
-    live = (LIVE / "live.html").read_text(encoding="utf-8").replace("__POLICY__", build.policy(origin))
+    live = (LIVE / "live.html").read_text(encoding="utf-8").replace("__POLICY__", build.policy(origin, bank=True))
     out[BASE + "live/"] = (TYPES[".html"], live.encode("utf-8"))
     for name in ("live.js", "live-worker.mjs"):
         out[BASE + "live/" + name] = (TYPES[Path(name).suffix], (LIVE / name).read_bytes())
@@ -97,6 +98,11 @@ def write_files(folder: Path) -> None:
     demo.write_csvs(folder / "demo", demo.build_events())
     (folder / "not-a-bank-file.csv").write_text("this is not,a bank file\n1,2\n", encoding="utf-8")
     (folder / "rules.json").write_text(json.dumps({"rules": [{"match": "NOTHING MATCHES THIS", "name": "Nothing"}]}), encoding="utf-8")
+    # A rules file whose pattern never finishes on the payee in the file next to it: the look that reads them never ends.
+    (folder / "slow").mkdir()
+    (folder / "slow" / "rules.json").write_text(json.dumps({"rules": [{"match": "(A+)+$", "name": "Slow", "category": "Rent"}]}), encoding="utf-8")
+    (folder / "slow" / "card.csv").write_text("Date,Description,Amount\n" + "".join(
+        f"2026-{m:02d}-03,{'A' * 48} B,-13.49\n" for m in range(5, 12)), encoding="utf-8")
 
 
 class Trap:

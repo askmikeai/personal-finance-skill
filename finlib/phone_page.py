@@ -11,7 +11,7 @@ from __future__ import annotations
 import re
 from html import escape
 
-from . import look_page
+from . import cancel_guide, look_page
 from .look import KIND_WORDS
 
 REREAD = "Change how a file was read"
@@ -40,6 +40,14 @@ def reword(text: str) -> str:
     return text
 
 
+def links(info: dict) -> list[str]:
+    """Every outside address a screen can link to: where the code lives, and the cancel pages of known services.
+
+    The page is given this list once, when it starts, and shows no screen holding a link to anywhere else
+    (phone/screen.mjs). None of it comes from a file."""
+    return sorted({info["repo"], *cancel_guide.addresses()})
+
+
 def _button(label: str, cmd: str, *, quiet: bool = False, busy: str = "") -> str:
     return (f'<button type="button" class="btn{" quiet" if quiet else ""}" data-cmd="{escape(cmd, quote=True)}"'
             + (f' data-busy="{escape(busy, quote=True)}"' if busy else "") + f">{escape(label)}</button>")
@@ -49,12 +57,19 @@ def _short(repo: str) -> str:
     return re.sub(r"^https?://", "", repo).rstrip("/")
 
 
+NOT_ENFORCED = ("This browser is not applying this page's safety rules. You can still look at files, and the page "
+                "still sends them nowhere, but the browser is not enforcing that here.")
+NOT_CHECKED = "The page could not check its safety rules in this browser. Reload the page to check again."
+
+
 def home(info: dict, notice: str = "") -> str:
     said = f'<p class="notice" role="status">{escape(notice)}</p>' if notice else ""
+    protected = info.get("protected")
+    unsafe = "" if protected is True else f'<p class="notice">{escape(NOT_ENFORCED if protected is False else NOT_CHECKED)}</p>'
     return (
         '<header><h1>Money Check</h1>'
         '<p class="muted">Find the subscriptions, bills and fees in your bank files. Free, and it runs on this phone.</p>'
-        + ('<p class="demo">Test version</p>' if info.get("test") else "") + "</header>" + said +
+        + ('<p class="demo">Test version</p>' if info.get("test") else "") + "</header>" + unsafe + said +
         '<section class="card"><h2>See it with made-up data</h2>'
         '<p class="muted">A made-up year of bank and card files, so you can see what it finds first.</p>'
         + _button("Try the demo", "demo", busy="Reading the made-up files…") + "</section>"
@@ -172,12 +187,15 @@ def about(info: dict, *, ready_ms: int | None = None, look_ms: int | None = None
     if look_ms:
         speed.append(f"The last look took {_seconds(look_ms)}.")
     if protected is True:
-        safety = "This browser is applying the page's safety rules. The page can only talk to this site and to SimpleFIN."
+        safety = ("This browser is applying the page's safety rules. With them on, the browser refuses any request this page "
+                  "makes to anywhere but this site, where the page's own files are. A link you tap opens outside the page, "
+                  "as on any site.")
     elif protected is False:
-        safety = ("This browser is not applying the page's safety rules. Looking at files still works, because that sends "
-                  "nothing. Bank sync will stay switched off in this browser.")
+        safety = ("This browser is not applying the page's safety rules. Looking at files still works: the page's own code "
+                  "sends nothing, but the browser is not enforcing that here. Bank sync will stay switched off in this browser.")
     else:
-        safety = "The safety rules were not checked in this browser."
+        safety = ("The page could not check whether this browser is applying its safety rules. Reload the page to check "
+                  "again. Bank sync stays switched off until the check passes.")
     if storage == "kept":
         saving = f"This phone kept a note from an earlier visit (visit {int(info.get('visits') or 0)}), so saving works here."
     elif storage == "first":

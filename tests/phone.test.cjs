@@ -10,6 +10,7 @@ const { spawn } = require("node:child_process");
 const { once } = require("node:events");
 const { createInterface } = require("node:readline");
 const fs = require("node:fs");
+const os = require("node:os");
 const path = require("node:path");
 const playwright = require(process.env.FINANCE_PLAYWRIGHT_PATH || "playwright");
 
@@ -24,6 +25,88 @@ const CODE_FILE = "Date,Description,Amount\n" + [5, 6, 7, 8, 9, 10, 11].map((m) 
     + `2026-${month}-05,<i id=code-mark>GYM</i> <img src=x onerror=alert(1)> CLUB,-31.17\n`
     + `2026-${month}-12,CORNER GROCERY,-${40 + m}.10\n`;
 }).join("");
+
+// Screens holding something no screen of this page uses. The page shows a screen only if every piece of it is on
+// its own short list (phone/screen.mjs), so each of these has to be turned away whole.
+const refusedScreens = (trap) => [
+  // tags that send the browser somewhere, or fetch something, with nobody tapping anything
+  `<meta http-equiv="refresh" content="0;url=${trap}refresh">`,
+  `<p>fine</p><meta http-equiv="refresh" content="0;url=${trap}refresh">`,
+  `<link rel="dns-prefetch" href="${trap}">`,
+  `<link rel="preconnect" href="${trap}">`,
+  `<link rel="stylesheet" href="${trap}style.css">`,
+  `<base href="${trap}">`,
+  `<script>window.ran = 1</script>`,
+  `<img src="${trap}image">`,
+  `<img src="data:image/gif;base64,R0lGODlhAQABAAAAACw=">`,
+  `<iframe src="${trap}frame"></iframe>`,
+  `<object data="${trap}object"></object>`,
+  `<embed src="${trap}embed">`,
+  `<video src="${trap}video"></video>`,
+  `<audio src="${trap}audio"></audio>`,
+  `<svg><a href="${trap}svg"><text>x</text></a></svg>`,
+  `<math><mi>x</mi></math>`,
+  `<style>p{color:red}</style>`,
+  `<template><p>x</p></template>`,
+  `<!-- a comment --><p>x</p>`,
+  // attributes no screen carries
+  `<p style="color:red">x</p>`,
+  `<p onclick="window.ran = 1">x</p>`,
+  `<p id="busy">x</p>`,
+  `<section id="screen"></section>`,
+  `<p role="alert">x</p>`,
+  `<details open><summary>x</summary></details>`,
+  // links: only https, always opened apart from this page, never with a login in them
+  `<a href="${trap}link">x</a>`,
+  `<a href="${trap}link" target="_blank" rel="noopener noreferrer">x</a>`,
+  `<a href="javascript:window.ran=1" target="_blank" rel="noopener noreferrer">x</a>`,
+  `<a href="data:text/html,x" target="_blank" rel="noopener noreferrer">x</a>`,
+  `<a href="https://user:pw@example.com/" target="_blank" rel="noopener noreferrer">x</a>`,
+  `<a href="https://example.com/" target="_self" rel="noopener noreferrer">x</a>`,
+  `<a href="https://example.com/" target="_blank" rel="noopener">x</a>`,
+  `<a href="https://example.com/">x</a>`,
+  `<a href="https://example.com/a?b=c&stolen=1" target="_blank" rel="noopener noreferrer">x</a>`,   // not an address the program listed
+  `<a href="https://elsewhere.example/" target="_blank" rel="noopener noreferrer">x</a>`,
+  `<a href="HTTPS://EXAMPLE.COM/a?b=c" target="_blank" rel="noopener noreferrer">x</a>`,
+  `<button type="button" data-share="https://elsewhere.example/">x</button>`,
+  `<a href="other.html" target="_blank" rel="noopener noreferrer">x</a>`,
+  `<a target="_blank" rel="noopener noreferrer">x</a>`,
+  // buttons, forms and boxes: only the ones this page has
+  `<button data-cmd="about">x</button>`,
+  `<button type="reset" data-cmd="about">x</button>`,
+  `<button type="button" data-cmd="about now">x</button>`,
+  `<button type="button" data-share="${trap}share">x</button>`,
+  `<button type="submit" formaction="${trap}form">x</button>`,
+  `<form action="${trap}form" data-cmd="look"></form>`,
+  `<form data-cmd="LOOK"></form>`,
+  `<input name="files">`,
+  `<input type="text" name="files">`,
+  `<input type="password" name="files">`,
+  `<input type="file" name="upload">`,
+  `<input type="checkbox" name="separate" value="x">`,
+  `<select name="kind:0" onchange="window.ran = 1"></select>`,
+  `<select name="other"></select>`,
+  `<span data-w="100%"></span>`,
+  `<span data-w="1e3"></span>`,
+  `<textarea></textarea>`,
+  `<h4>x</h4>`,
+  `<b>x</b>`,
+  `<table><tr><td>x</td></tr></table>`,
+];
+// And pieces every screen is made of, which have to get through. The two addresses stand in for the ones the program lists.
+const LISTED = ["https://example.com/a?b=c", "https://example.com/x"];
+const shownScreens = [
+  "",
+  "plain words, and &lt;these&gt; too",
+  `<header><h1>x</h1></header><section class="card" id="reread"><h2>x</h2><p class="notice" role="status">x</p></section>`,
+  `<p><a href="NOTICE.txt" target="_blank" rel="noopener noreferrer">x</a> <a class="open" href="https://example.com/a?b=c" target="_blank" rel="noopener noreferrer">y</a></p>`,
+  `<button type="button" class="btn" data-cmd="look_again" data-busy="x" data-share="https://example.com/x" data-share-title="y">x</button>`,
+  `<form data-cmd="look" data-busy="x"><label class="field"><span>x</span><input type="file" name="files" multiple accept=".csv"></label>`
+    + `<fieldset><legend>&lt;img&gt;</legend><select name="kind:39"><option value="" selected>x</option></select></fieldset>`
+    + `<label class="check"><input type="checkbox" name="separate" checked></label><button type="submit" class="btn">x</button></form>`,
+  `<ul class="bars"><li title="x"><div class="line"><span class="bar" data-w="42.5"></span></div></li></ul>`
+    + `<details><summary>x</summary><p>y</p></details><footer><p>x</p></footer><p class="key"><i></i>x</p><h3>x</h3>`,
+];
 
 function csvFiles(folder) {
   const found = [];
@@ -73,6 +156,8 @@ async function knock(page, trap) {
       document.body.append(form); form.submit(); setTimeout(done, 400);
     });
     await settle((done) => { const w = new WebSocket(address.replace(/^http/, "ws") + "page-socket"); w.onopen = w.onerror = w.onclose = done; });
+    await settle((done) => { const e = new EventSource(address + "page-events"); e.onopen = e.onerror = () => { e.close(); done(); }; });
+    await settle((done) => { new FontFace("knock", `url(${address}page-font)`).load().then(done, done); });
   }, trap);
   const workers = page.workers();
   assert.equal(workers.length, 1, "the page runs Python in exactly one worker");
@@ -82,14 +167,15 @@ async function knock(page, trap) {
     await settle((done) => { const x = new XMLHttpRequest(); x.open("GET", address + "worker-xhr", false); x.send(); done(); });
     await settle((done) => { import(address + "worker-import.js").then(done, done); });
     await settle((done) => { const w = new WebSocket(address.replace(/^http/, "ws") + "worker-socket"); w.onopen = w.onerror = w.onclose = done; });
+    await settle((done) => { const e = new EventSource(address + "worker-events"); e.onopen = e.onerror = () => { e.close(); done(); }; });
   }, trap);
   await page.waitForTimeout(500);
 }
 
 const KNOCKS = ["page-fetch", "page-xhr", "page-beacon", "page-image", "page-script.js", "page-style.css", "page-frame", "page-form",
-  "page-socket", "worker-fetch", "worker-xhr", "worker-import.js", "worker-socket"];
+  "page-socket", "page-events", "page-font", "worker-fetch", "worker-xhr", "worker-import.js", "worker-socket", "worker-events"];
 
-async function check(engine, where) {
+async function check(engine, where, bigFiles) {
   const device = playwright.devices[engine === "webkit" ? "iPhone 14" : "Pixel 7"];
   const browser = await playwright[engine].launch({ headless: true,
     ...(engine === "chromium" && process.env.FINANCE_BROWSER_CHANNEL ? { channel: process.env.FINANCE_BROWSER_CHANNEL } : {}) });
@@ -111,7 +197,8 @@ async function check(engine, where) {
     const heading = (name) => page.getByRole("heading", { name, exact: true, level: 1 });
     const home = button("Try the demo");
     const screenText = async () => (await page.locator("#screen").innerText()).replace(/\s+/g, " ");
-    const open = async (address) => { await page.goto(address); await home.waitFor({ timeout: SLOW }); };
+    let visits = 0;   // times the page has started here. The phone keeps that count, and nothing else.
+    const open = async (address) => { await page.goto(address); await home.waitFor({ timeout: SLOW }); visits += 1; };
 
     // ---- it starts, and says what it is
     await page.addInitScript(() => {
@@ -131,6 +218,7 @@ async function check(engine, where) {
       "once everything has arrived the line says what is happening, and does not sit at 99%: " + lines.join(" | "));
     assert.equal(await page.getByText("Test version", { exact: true }).count(), 1, "the page says it is a test version");
     assert.equal(await page.title(), "Money Check");
+    assert.doesNotMatch(await screenText(), /safety rules/, "with its rules on, the first screen has no warning to give");
 
     // ---- the rules are on, and this is a first visit
     await button("About this page and your data").click();
@@ -176,9 +264,62 @@ async function check(engine, where) {
     await button("Back").click();
     await home.waitFor();
 
+    // ---- the page's own door: a screen is shown only if every piece of it is one this page's screens use
+    await trapSeen(where, true);
+    watching = false;   // a browser may log that it would not apply a style written into one of these. That is the point.
+    const verdicts = await page.evaluate(async ({ refused, shown, listed }) => {
+      const { screenFrom } = await import(new URL("screen.mjs", document.baseURI).href);
+      const links = new Set(listed);
+      const link = `<p><a href="${listed[0]}" target="_blank" rel="noopener noreferrer">x</a></p>`;
+      return { refused: refused.map((html) => screenFrom(html, links) === null), shown: shown.map((html) => screenFrom(html, links) !== null),
+        number: screenFrom(42, links) === null && screenFrom(null, links) === null && screenFrom({ toString: () => "<p>x</p>" }, links) === null,
+        unlisted: screenFrom(link, links) !== null && screenFrom(link) === null && screenFrom(link, new Set()) === null && screenFrom(link, listed) === null,
+        ran: window.ran || 0 };
+    }, { refused: refusedScreens(where.trap), shown: shownScreens, listed: LISTED });
+    refusedScreens(where.trap).forEach((html, n) => assert.equal(verdicts.refused[n], true, "this should have been turned away: " + html));
+    shownScreens.forEach((html, n) => assert.equal(verdicts.shown[n], true, "this is what screens are made of: " + html));
+    assert.equal(verdicts.number, true, "only text is ever read as a screen");
+    assert.equal(verdicts.unlisted, true, "a link is shown only when the program listed its address");
+    assert.equal(verdicts.ran, 0, "nothing in a refused screen ran");
+    watching = true;
+
+    // ---- and the page uses it: a screen that slipped past Python's escaping is stopped, whole, before any of it shows
+    // First a screen that is well made in every way but one: its link goes somewhere the program never listed.
+    const swapScreens = (html) => page.workers()[0].evaluate((slipped) => {
+      self.realPost = self.realPost || self.postMessage.bind(self);
+      self.postMessage = (message, ...rest) => self.realPost(message && message.id ? { ...message, html: slipped } : message, ...rest);
+    }, html);
+    await swapScreens(`<header><h1>About this page</h1></header><p><a href="https://elsewhere.example/?what=was+on+the+screen" target="_blank" rel="noopener noreferrer">Open the page</a></p>`);
+    await button("About this page and your data").click();
+    await heading("The page stopped itself").waitFor();
+    assert.equal(await page.locator("#screen a[href*='elsewhere']").count(), 0, "a link to an unlisted address is not shown");
+    await button("Try again").click();
+    await home.waitFor({ timeout: SLOW });
+    visits += 1;
+    // Then one holding a tag that would take the browser away without anyone tapping anything.
+    const slipped = `<header><h1>About this page</h1></header><meta http-equiv="refresh" content="0;url=${where.trap}refresh">`
+      + `<a href="${where.trap}link" target="_blank" rel="noopener noreferrer">Tap me</a><img src="${where.trap}image">`;
+    await swapScreens(slipped);
+    await button("About this page and your data").click();
+    await heading("The page stopped itself").waitFor();
+    await page.waitForTimeout(1500);   // long enough for that tag to have taken the browser away, had it been shown
+    assert.equal(page.url(), where.page, "the browser was not sent anywhere");
+    assert.equal(await page.locator("#screen meta, #screen img, #screen a[href*='link']").count(), 0, "none of the screen was shown");
+    assert.match(await screenText(), /it showed nothing instead\. Your files were not sent anywhere\./);
+    assert.deepEqual(await trapSeen(where), [], "reading a screen apart from the page fetches nothing");
+    await button("Try again").click();
+    await home.waitFor({ timeout: SLOW });
+    visits += 1;
+
     // ---- nothing picked
     await button("Look at these files").click();
     await page.getByText("Pick one or more files first.", { exact: true }).waitFor();
+
+    // ---- files too large together are turned away before any of them is opened
+    await page.locator('input[type="file"]').setInputFiles(bigFiles);
+    await button("Look at these files").click();
+    await page.getByText("Together those files are larger than this page can read (40 MB). Pick fewer, or export a shorter stretch of time.", { exact: true }).waitFor();
+    assert.equal(await home.isVisible(), true, "the first screen stays up");
 
     // ---- my own files: the made-up year, one rules file, and one file written as code
     const demoFiles = csvFiles(path.join(where.files, "demo"));
@@ -227,6 +368,21 @@ async function check(engine, where) {
     await button("Back").click();
     await home.waitFor();
 
+    // ---- a look that never finishes can be stopped from the page: here a rules file whose pattern runs forever
+    await page.locator('input[type="file"]').setInputFiles([
+      asPicked(path.join(where.files, "slow", "card.csv")), asPicked(path.join(where.files, "slow", "rules.json"), "application/json")]);
+    await button("Look at these files").click();
+    const stop = button("Stop and start over");
+    await page.locator("#busy").waitFor();
+    assert.equal(await stop.isVisible(), false, "the way out is offered only once the work has been slow");
+    await stop.waitFor({ timeout: 40_000 });
+    assert.match(await page.locator("#busy-text").innerText(), /^Still working\. Large files take longer\./);
+    await stop.click();
+    await home.waitFor({ timeout: SLOW });
+    visits += 1;
+    assert.equal(page.workers().length, 1, "the worker that was stuck went with the old page");
+    assert.equal(await page.locator("#busy").isVisible(), false);
+
     // ---- what the phone cannot do yet says so, and points at the computer
     await button("Continue on your computer").click();
     await heading("Continue on your computer").waitFor();
@@ -247,20 +403,31 @@ async function check(engine, where) {
     await knock(page, where.trap);
     assert.deepEqual(await trapSeen(where), [], "the page's rules stop every request to another server");
 
+    // ---- what the rules cannot stop: a tag that sends the browser away. Put on the page past its own door, it works,
+    // which is why that door (screen.mjs, checked above) turns such a tag away.
+    await page.evaluate((address) => {
+      document.getElementById("screen").insertAdjacentHTML("beforeend", `<meta http-equiv="refresh" content="0;url=${address}refresh">`);
+    }, where.trap);
+    await page.waitForURL(where.trap + "refresh", { timeout: 15_000 });
+    assert.equal((await trapSeen(where)).join(" ").includes("/refresh"), true, "the rules alone do not stop a refresh tag");
+
     // ---- a second visit finds what the first one saved
     watching = true;
     await open(where.page);
     await button("About this page and your data").click();
     await heading("About this page").waitFor();
-    assert.match(await screenText(), /kept a note from an earlier visit \(visit 2\)/, "saving on the phone works");
+    assert.equal((await screenText()).includes(`kept a note from an earlier visit (visit ${visits})`), true,
+      `saving on the phone works: this is start number ${visits} here. ` + await screenText());
     assert.deepEqual(errors, [], "the page must not log errors on a second visit");
 
     // ---- the same knocks on the same page without its rules do arrive: the check above can fail
     watching = false;
     await open(where.open);
+    assert.match(await screenText(), /This browser is not applying this page's safety rules\./, "the first screen says so when the rules are missing");
     await button("About this page and your data").click();
     await heading("About this page").waitFor();
     assert.match(await screenText(), /is not applying the page's safety rules/, "the page notices when its rules are missing");
+    assert.match(await screenText(), /Bank sync will stay switched off in this browser\./);
     await trapSeen(where, true);
     await knock(page, where.trap);
     const heard = (await trapSeen(where)).join(" ");
@@ -270,6 +437,17 @@ async function check(engine, where) {
     await page.goto(where.frame);
     await page.frameLocator("#inner").getByRole("heading", { name: "This page only runs on its own", exact: true }).waitFor({ timeout: SLOW });
     assert.equal(page.workers().length, 0, "no Python is started inside a frame");
+
+    // ---- when the check itself cannot be made, the page does not claim its rules are on
+    // The check asks for one of the page's own files a second time. Here that one request fails, and the loading of the file does not.
+    await page.route("**/config.mjs", (route) => (route.request().resourceType() === "fetch" ? route.abort() : route.continue()));
+    await open(where.page);
+    assert.match(await screenText(), /The page could not check its safety rules in this browser\. Reload the page to check again\./);
+    await button("About this page and your data").click();
+    await heading("About this page").waitFor();
+    assert.match(await screenText(), /could not check whether this browser is applying its safety rules/);
+    assert.doesNotMatch(await screenText(), /is applying the page's safety rules/);
+    await page.unroute("**/config.mjs");
 
     // ---- a file that does not arrive: the page says so and offers to try again, where Pyodide alone would wait forever
     for (const file of ["pyodide.asm.wasm", "python_stdlib.zip", "finlib.zip"]) {
@@ -299,11 +477,17 @@ async function check(engine, where) {
 
 async function run() {
   const fixture = await startFixture();
+  // Three files that are each under the page's limit for one file, and over its limit together.
+  const bigFolder = fs.mkdtempSync(path.join(os.tmpdir(), "finance-phone-big-"));
+  const bigFiles = [1, 2, 3].map((n) => path.join(bigFolder, `big-${n}.csv`));
   try {
-    for (const engine of ENGINES) await check(engine, fixture.where);
-    console.log("Phone page passed in " + ENGINES.join(" and ") + ": start, demo, own files, hostile files, Back, saving, "
-      + "the page's rules against a trap server (with a control), framing, and a browser that cannot run it.");
+    for (const file of bigFiles) fs.writeFileSync(file, Buffer.alloc(14_000_000, "a"));
+    for (const engine of ENGINES) await check(engine, fixture.where, bigFiles);
+    console.log("Phone page passed in " + ENGINES.join(" and ") + ": start, demo, own files, hostile files, hostile screens, "
+      + "a look that never ends, Back, saving, the page's rules against a trap server (with a control), framing, "
+      + "and a browser that cannot run it.");
   } finally {
+    fs.rmSync(bigFolder, { recursive: true, force: true });
     await fixture.stop();
   }
 }

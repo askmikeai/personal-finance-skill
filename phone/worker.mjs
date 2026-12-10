@@ -8,15 +8,23 @@ import { startEngine } from "./engine.mjs";
 
 const say = (text) => postMessage({ event: "progress", text });
 
-// The rules let this worker talk to its own site and to SimpleFIN only. A request to anywhere else has to be
-// refused, even this one, which never leaves the phone. If it goes through, the rules are not being applied here.
+// The rules let this worker ask its own site for files, and nothing else. A request to anywhere else has to be
+// refused, even the first one here, which never leaves the phone.
+//   false  it went through: the rules are not being applied in this browser.
+//   true   it was refused, and a request the rules allow went through: this worker can make requests, and that one was stopped.
+//   null   nothing went through at all, so the refusal proves nothing.
+// Only true lets the program send anything to a bank (finlib/browser_http.py).
 async function rulesAreOn() {
-  try {
-    await fetch("data:text/plain,rules-check");
-    return false;
-  } catch {
-    return true;
-  }
+  const arrives = async (address, options) => {
+    try {
+      return (await fetch(address, options)).ok;
+    } catch {
+      return false;
+    }
+  };
+  if (await arrives("data:text/plain,rules-check")) return false;
+  // One of the page's own files, which the browser has just fetched and kept, so this is rarely a second trip to the site.
+  return (await arrives(new URL("config.mjs", import.meta.url), { cache: "force-cache" })) ? true : null;
 }
 
 function today() {
@@ -26,7 +34,7 @@ function today() {
 }
 
 let engine = null;
-let protectedHere = false;
+let protectedHere = null;
 let busy = false;
 const waiting = [];
 
@@ -59,8 +67,9 @@ try {
   protectedHere = await rulesAreOn();
   say("Starting Python…");
   const build = { repo: config.repo, commit: config.commit, version: config.version, test: config.test };
-  engine = await startEngine({ base: new URL("./", import.meta.url), say, build, pythonBytes: config.python_bytes });
-  postMessage({ event: "ready", protected: protectedHere, canSave: engine.canSave });
+  engine = await startEngine({ base: new URL("./", import.meta.url), say, build, pythonBytes: config.python_bytes,
+    rulesOn: protectedHere });
+  postMessage({ event: "ready" });
   pump();
 } catch (error) {
   // "download": a file did not arrive, so trying again can help. Anything else: this browser cannot run it.

@@ -65,7 +65,9 @@ async function loadWatched(options, onBytes) {
   }
 }
 
-export async function startEngine({ base, say = () => {}, build = {}, pythonBytes = 0 }) {
+// rulesOn: what the page's check of its own rules found (worker.mjs). Unless it is true, the program sends nothing
+// to a bank, whatever it is asked.
+export async function startEngine({ base, say = () => {}, build = {}, pythonBytes = 0, rulesOn = false }) {
   let got = 0;
   let shown = -1;
   const pyodide = await loadWatched({ indexURL: new URL("pyodide/", base).href, stdout: () => {}, stderr: () => {} }, (bytes) => {
@@ -107,12 +109,13 @@ export async function startEngine({ base, say = () => {}, build = {}, pythonByte
   }
   pyodide.unpackArchive(program, "zip", { extractDir: "/app" });
   pyodide.globals.set("_build", JSON.stringify(build));
+  pyodide.globals.set("_rules_on", rulesOn === true);
   const app = pyodide.runPython(`
 import json, sys
 sys.path.insert(0, "/app")
 sys.dont_write_bytecode = True
 from finlib import browser_http, phone
-browser_http.install()
+browser_http.install(_rules_on)
 phone.Phone("/keep", "/session", build=json.loads(_build))
 `);
 

@@ -22,6 +22,7 @@ from . import demo, look, phone_page
 REPO = "https://github.com/askmikeai/personal-finance-skill"    # phone/build.py writes in the real one
 NOTE = "phone.json"       # keep/: the count of visits
 MAX_FILE = 20_000_000     # bytes in one picked file
+MAX_TOTAL = 40_000_000    # bytes in all the picked files together: they are all held in the page's memory at once
 MAX_FILES = 40
 KINDS = {"bank", "credit", "brokerage"}
 SIGNS = {"positive", "negative"}
@@ -31,7 +32,7 @@ BROKEN = "Something went wrong on this page. Nothing was changed. Reload the pag
 
 def safe_name(name: str, n: int, used: set[str]) -> str:
     """A file's own name, made safe to use as a file name here, and different from the ones already taken."""
-    base = re.sub(r"\s+", " ", re.sub(r"[\x00-\x1f\x7f/\\:]", " ", str(name or ""))).strip(" .")[:120].strip(" .")
+    base = re.sub(r"\s+", " ", re.sub(r"[\x00-\x1f\x7f/\\:\ud800-\udfff]", " ", str(name or ""))).strip(" .")[:120].strip(" .")
     base = base or f"file-{n + 1}.csv"
     stem, dot, ext = base.rpartition(".")
     candidate, k = base, 1
@@ -92,8 +93,9 @@ class Phone:
             return "off", 0
         note = self.keep / NOTE
         try:
-            before = json.loads(note.read_text(encoding="utf-8")).get("visits", 0) if note.is_file() else 0
-            before = before if isinstance(before, int) and before >= 0 else 0
+            saved = json.loads(note.read_text(encoding="utf-8")) if note.is_file() else None
+            before = saved.get("visits") if isinstance(saved, dict) else 0    # any other shape is not this page's note
+            before = before if type(before) is int and before >= 0 else 0
             self.keep.mkdir(parents=True, exist_ok=True)
             note.write_text(json.dumps({"visits": before + 1, "last": self._today().isoformat()}), encoding="utf-8")
         except (OSError, ValueError):
@@ -104,6 +106,7 @@ class Phone:
         for folder in (self.files_dir, self.incoming):
             shutil.rmtree(folder, ignore_errors=True)
         self.files, self.rules, self.choices = [], None, {}
+        self.last_error = ""    # an error's own words can quote a file
 
     def _take_files(self, picked: list) -> str | None:
         """Move what the page wrote under numbers to files under their own names. Returns a problem, or None."""
@@ -111,6 +114,7 @@ class Phone:
             return f"That is {len(picked)} files. This page reads up to {MAX_FILES} at a time."
         self.files_dir.mkdir(parents=True, exist_ok=True)
         used: set[str] = set()
+        total = 0
         for n, item in enumerate(picked):
             slot = item.get("slot") if isinstance(item, dict) else None
             if not isinstance(slot, int) or isinstance(slot, bool) or not 0 <= slot < MAX_FILES:
@@ -119,8 +123,13 @@ class Phone:
             if not source.is_file():
                 return "One of the files did not arrive. Pick them again."
             name = safe_name(item.get("name"), n, used)
-            if source.stat().st_size > MAX_FILE:
+            size = source.stat().st_size
+            if size > MAX_FILE:
                 return f'"{name}" is larger than this page can read ({MAX_FILE // 1_000_000} MB). Export a shorter stretch of time.'
+            total += size
+            if total > MAX_TOTAL:
+                return (f"Together those files are larger than this page can read ({MAX_TOTAL // 1_000_000} MB). "
+                        "Pick fewer, or export a shorter stretch of time.")
             target = self.files_dir / name
             shutil.move(str(source), str(target))
             if name.lower().endswith(".json") and self.rules is None:
@@ -161,7 +170,8 @@ class Phone:
             except ValueError:
                 self.today = None
         self.info["storage"], self.info["visits"] = self._note_visit(bool(args.get("can_save")))
-        return self._screen(phone_page.home(self.info), "Money Check", home=True, save=self.info["storage"] != "off")
+        return self._screen(phone_page.home(self.info), "Money Check", home=True, save=self.info["storage"] != "off",
+                            links=phone_page.links(self.info))
 
     def _home(self, args: dict, notice: str = "") -> dict:
         return self._screen(phone_page.home(self.info, notice), "Money Check", home=True)
@@ -182,8 +192,13 @@ class Phone:
             return self._home(args, "Pick one or more files first.")
         shutil.rmtree(self.files_dir, ignore_errors=True)    # the last look's files. The new ones are still in incoming.
         self.files, self.rules, self.choices = [], None, {}
-        trouble = self._take_files(picked)
-        shutil.rmtree(self.incoming, ignore_errors=True)
+        try:
+            trouble = self._take_files(picked)
+        except Exception:
+            self._forget()    # whatever went wrong, none of the picked files stays behind
+            raise
+        finally:
+            shutil.rmtree(self.incoming, ignore_errors=True)
         if trouble:
             self._forget()
             return self._screen(phone_page.problem("Those files did not load", [trouble]), "Did not load")
