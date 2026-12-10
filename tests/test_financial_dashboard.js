@@ -5,7 +5,8 @@ const path = require("node:path");
 const test = require("node:test");
 const vm = require("node:vm");
 
-const source = fs.readFileSync(path.join(__dirname, "..", "dashboard", "app.js"), "utf8");
+// A Windows checkout can have \r\n line ends, and the slices below look for "\n".
+const source = fs.readFileSync(path.join(__dirname, "..", "dashboard", "app.js"), "utf8").replace(/\r\n/g, "\n");
 const hero = source.slice(source.indexOf("  function renderHero() {"), source.indexOf("  // ---------- today:"));
 const warnings = source.slice(source.indexOf("  function financialWarnings() {"), source.indexOf("  function renderFinancialWarnings() {"));
 const badges = source.slice(source.indexOf("  function badgeList(s) {"), source.indexOf("  // A letter on the company's colour"));
