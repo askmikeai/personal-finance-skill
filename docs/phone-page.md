@@ -36,7 +36,7 @@ These are plans, not promises. Each one is tested on a real phone before the nex
 What you are trusting:
 
 - **This code, at the address you opened.** Whoever controls the repository the page is published from can change the page. The code is public so that a change can be seen. It cannot be made impossible.
-- **Your browser.** At start-up the page makes one request its rules forbid and one they allow. If the forbidden one goes through, the browser is not applying the rules, and the first screen and the About screen say so. Looking at files still works then. The code that will talk to a bank (`finlib/browser_http.py`) sends nothing unless that check passed.
+- **Your browser.** At start-up the page makes one request its rules forbid and one they allow. If the forbidden one goes through, the browser is not applying the rules. If neither goes through, the page cannot tell. Either way the first screen and the About screen say so. Looking at files still works then. The code that will talk to a bank (`finlib/browser_http.py`) sends nothing unless the check passed: the forbidden request refused, the allowed one through.
 - **Your phone.** Anyone holding it unlocked can open the page, as with any other.
 
 ## How it works
@@ -65,7 +65,7 @@ python3 phone/build.py --origin https://NAME.github.io
 writes the page into `dist/phone/`. It needs the address the page will be served from, because the page's rules name that address.
 
 - The Pyodide files are copied from `node_modules/` only if each one matches its fingerprint in `phone/pyodide.lock.json`. A file that differs stops the build.
-- The same code and the same options build the same bytes: the build fixes the order, dates, line endings and file attributes it writes, and compresses nothing. The tests check that a build made on Windows would match one made elsewhere. `build.json` in the output lists the fingerprint of every file.
+- The same code and the same options build the same bytes: the build fixes the order, dates, line endings and file attributes it writes, and compresses nothing. A test builds the program's zip file the way Python does on Windows and the way it does elsewhere, and compares the two. `build.json` in the output lists the fingerprint of every file.
 - `build.json` also names the commit that was built. A build by hand ships the folder as it is, so the name gets `-changed` after it when a file was changed or added. With `--exact` the build stops instead.
 - `.github/workflows/pages.yml` publishes the page with GitHub Pages on every push to `main`. It first runs the tests below, in Chrome's engine and Safari's, on Linux and on a Mac. Only then does a separate machine build the page with `--exact` and hand it over. For that, the repository's Pages setting has to be "GitHub Actions".
 - **Give the page an address of its own.** Pages at the same address can read each other's saved data and can change each other's screens, and the page's rules accept any script served from its own address. On GitHub Pages that means an account or organization that publishes nothing else.
