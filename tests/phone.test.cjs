@@ -139,6 +139,11 @@ async function check(engine, where) {
     assert.match(text, /is applying the page's safety rules/);
     assert.match(text, /looks like a first visit/);
     assert.match(text, /Not affiliated with SimpleFIN or any bank/);
+    const ready = /Speed on this phone This time the page was ready (\d+\.\d) seconds after it was opened\./.exec(text);
+    assert.ok(ready, "the About screen says how long the page took to start: " + text);
+    assert.ok(Number(ready[1]) > 0 && Number(ready[1]) * 1000 <= startedIn + 100,
+      `the page's own count (${ready[1]} s) is no longer than the wait seen from outside (${startedIn} ms)`);
+    assert.doesNotMatch(text, /The last look took/, "nothing has been looked at yet");
     const notices = await page.getByRole("link", { name: "Open-source notices" }).evaluate((link) => link.href);
     assert.equal(notices, where.page + "NOTICE.txt");
     const notice = await context.request.get(notices);
@@ -163,6 +168,13 @@ async function check(engine, where) {
     await page.waitForTimeout(400);
     assert.equal(await home.isVisible(), true, "Forward stays on the first screen");
     assert.equal(await page.evaluate(() => history.state), null);
+
+    // ---- after a look, the About screen also says how long that took
+    await button("About this page and your data").click();
+    await heading("About this page").waitFor();
+    assert.match(await screenText(), /seconds after it was opened\. The last look took \d+\.\d seconds\. Measured by this page on this visit\./);
+    await button("Back").click();
+    await home.waitFor();
 
     // ---- nothing picked
     await button("Look at these files").click();

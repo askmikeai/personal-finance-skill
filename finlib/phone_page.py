@@ -156,11 +156,21 @@ def on_computer(info: dict) -> str:
             f'<p class="address"><a href="{escape(repo, quote=True)}" target="_blank" rel="noopener noreferrer">{escape(_short(repo))}</a></p>'
             f'<button type="button" class="btn" data-share="{escape(repo, quote=True)}" data-share-title="Money Check on a computer">'
             "Send this address to my computer</button>"
-            '<p class="muted small">It is free and open source. It needs Python 3.10 or newer, and nothing else to install.</p></section>')
+            '<p class="muted small">It is free, and the code is public. It needs Python 3.10 or newer, and nothing else to install.</p></section>')
 
 
-def about(info: dict) -> str:
+def _seconds(ms: int) -> str:
+    return f"{ms / 1000:.1f} seconds"
+
+
+def about(info: dict, *, ready_ms: int | None = None, look_ms: int | None = None) -> str:
+    """`ready_ms` and `look_ms` are what the page measured on this visit: how long it took to start, and the last look."""
     protected, storage = info.get("protected"), info.get("storage")
+    speed = []
+    if ready_ms:
+        speed.append(f"This time the page was ready {_seconds(ready_ms)} after it was opened.")
+    if look_ms:
+        speed.append(f"The last look took {_seconds(look_ms)}.")
     if protected is True:
         safety = "This browser is applying the page's safety rules. The page can only talk to this site and to SimpleFIN."
     elif protected is False:
@@ -187,6 +197,8 @@ def about(info: dict) -> str:
             f'<section class="card"><h2>Saving on this phone</h2><p>{escape(saving)}</p>'
             '<p class="muted small">Nothing from your files is saved in this version. The page keeps one small note on this phone: '
             "how many times it was opened here, and the date of the last time. That note only shows whether saving will work later.</p></section>"
+            + ('<section class="card"><h2>Speed on this phone</h2>' + "".join(f"<p>{escape(line)}</p>" for line in speed)
+               + '<p class="muted small">Measured by this page on this visit. It is not saved or sent.</p></section>' if speed else "") +
             '<section class="card"><h2>Who made it</h2>'
             "<p>Ask Mike AI. The code is public, so anyone can read what this page does.</p>"
             f'<p class="address"><a href="{escape(repo, quote=True)}" target="_blank" rel="noopener noreferrer">{escape(_short(repo))}</a></p>'

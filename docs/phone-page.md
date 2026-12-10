@@ -26,6 +26,7 @@ These are plans, not promises. Each one is tested on a real phone before the nex
 - **They are kept in the page's memory only.** Closing the page forgets them. So does the "Forget these files" button.
 - **The page may talk to two places and no others:** the address it was loaded from, and SimpleFIN. Your browser enforces that, not this code. The rule is the `Content-Security-Policy` line at the top of the page, and `phone/build.py` writes it. In this version nothing is sent to SimpleFIN either.
 - **One small note is saved on the phone:** how many times the page was opened there, and the date of the last time. Nothing from your files is in it. It is there to show whether saving works in your browser, which the later stages need. The About screen says what it found.
+- **The page times itself.** The About screen says how long this visit took to start and how long the last look took. Those two numbers stay in the page's memory. They are not saved and not sent.
 - **Nothing is cancelled, paid or changed.** The page only reads.
 
 What you are trusting:

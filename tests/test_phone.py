@@ -306,6 +306,23 @@ class Screens(PhoneCase):
         self.assertIn("This browser will not let the page save anything.", words)
         self.assertIn("The safety rules were not checked", text_of(self.new_phone(protected="yes").handle("about")["html"]))
 
+    def test_the_about_screen_shows_the_speed_the_page_measured(self):
+        plain = self.phone.handle("about")["html"]
+        self.assertNotIn("Speed on this phone", plain)
+        words = text_of(self.phone.handle("about", {"ready_ms": 3210, "look_ms": 1449})["html"])
+        self.assertIn("Speed on this phone", words)
+        self.assertIn("This time the page was ready 3.2 seconds after it was opened.", words)
+        self.assertIn("The last look took 1.4 seconds.", words)
+        self.assertIn("It is not saved or sent.", words)
+        words = text_of(self.phone.handle("about", {"ready_ms": 940, "look_ms": None})["html"])
+        self.assertIn("ready 0.9 seconds after", words)
+        self.assertNotIn("The last look", words)
+
+    def test_only_a_whole_number_of_milliseconds_is_believed_as_a_speed(self):
+        plain = self.phone.handle("about")["html"]
+        for bad in ("<b>9</b>", "3210", 3210.5, True, -4, 0, 3_600_000, 10 ** 30, None, [3210], {"ms": 1}):
+            self.assertEqual(self.phone.handle("about", {"ready_ms": bad, "look_ms": bad})["html"], plain, repr(bad))
+
     def test_an_address_from_the_build_is_escaped(self):
         p = phone.Phone(self.root / "keep", self.root / "session", build={"repo": 'https://x.example/"><img src=x>'})
         for cmd in ("computer", "about"):

@@ -213,4 +213,8 @@ class Phone:
         return self._screen(phone_page.on_computer(self.info), "Continue on your computer")
 
     def _about(self, args: dict) -> dict:
-        return self._screen(phone_page.about(self.info), "About this page")
+        def ms(value) -> int | None:    # what the page measured, or nothing: only a whole number under an hour is believed
+            return value if type(value) is int and 0 < value < 3_600_000 else None
+
+        return self._screen(phone_page.about(self.info, ready_ms=ms(args.get("ready_ms")), look_ms=ms(args.get("look_ms"))),
+                            "About this page")

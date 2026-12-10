@@ -64,6 +64,11 @@ let nextId = 1;
 let bootTimer = 0;
 const pending = new Map();
 
+// How long things took on this visit, in ms, for the About screen. Kept in this page's memory only.
+const LOOKS = new Set(["demo", "look", "look_again"]);
+let readyMs = null;    // from opening the page to the first screen being shown
+let lookMs = null;     // the last look, from the tap to its screen being shown
+
 // Starting failed. "download": a file did not arrive. Anything else: this browser cannot run the page.
 function giveUp(reason) {
   if (gaveUp) return;
@@ -181,6 +186,8 @@ async function run(cmd, args = {}, files = null, words = "") {
   if (working || !ready) return;
   working = true;
   setBusy(true, words);
+  if (cmd === "about") args = { ...args, ready_ms: readyMs, look_ms: lookMs };
+  const began = performance.now();
   let out;
   try {
     out = await send(cmd, args, files);
@@ -188,8 +195,10 @@ async function run(cmd, args = {}, files = null, words = "") {
     working = false;
     setBusy(false);
   }
-  if (out.ok) show(out);
-  else trouble(out.error);
+  if (!out.ok) return trouble(out.error);
+  show(out);
+  if (cmd === "start") readyMs = Math.round(performance.now());    // performance.now() counts from the page being opened
+  else if (LOOKS.has(cmd)) lookMs = Math.round(performance.now() - began);
 }
 
 window.addEventListener("popstate", (event) => {
