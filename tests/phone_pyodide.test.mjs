@@ -109,7 +109,8 @@ test("the phone gives the same screens as a computer, to the byte", () => {
   // same files read another way, forgetting them, a file that is not a bank file, and a rules file picked alone.
   const commands = [
     ["start", { protected: true, can_save: true, today: TODAY }], ["home", {}], ["demo", {}], ["computer", {}], ["about", {}],
-    ["look", { files: [{ slot: 0, name: "card.csv" }, { slot: 1, name: "<b>bank & co.csv" }] }, [CARD, BANK]],
+    // A name with letters a screen has to escape, and none that Windows refuses in a file name: this runs there too.
+    ["look", { files: [{ slot: 0, name: "card.csv" }, { slot: 1, name: "bank & co's.csv" }] }, [CARD, BANK]],
     ["look_again", { "kind:0": "credit", "sign:1": "positive", separate: "on" }],
     ["about", { ready_ms: 1234, look_ms: 567 }],
     ["forget", {}],
@@ -128,7 +129,7 @@ test("the phone gives the same screens as a computer, to the byte", () => {
   assert.match(here[2].html, /class="figure">\$222 /);
   assert.match(here[2].html, /17 subscriptions: \$221\.87 a month/);
   assert.match(here[5].html, /A quick look at your money/);
-  assert.match(here[5].html, /&lt;b&gt;bank &amp; co\.csv/);
+  assert.match(here[5].html, /bank &amp; co&#x27;s\.csv/, "a file's name is escaped on its way to the screen");
   assert.match(here[8].html, /Those files are forgotten\./);
   assert.match(here[10].html, /These files could not be read/);
   assert.match(here[11].html, /Those files did not load/);
