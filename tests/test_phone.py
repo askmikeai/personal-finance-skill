@@ -293,7 +293,10 @@ class OwnFiles(PhoneCase):
 
     def test_the_files_together_have_a_limit_too(self):
         # Every picked file is held in the page's memory at once, so many files under the limit can still be too much.
-        with mock.patch.object(phone, "MAX_TOTAL", len(CARD) * 2 + 10):
+        small = len(CARD.encode("utf-8"))
+        large = small + CARD.count("\n")    # Windows writes two bytes at the end of each line
+        self.assertGreater(small * 3, large * 2, "three never fit where two just do, whichever way the lines end")
+        with mock.patch.object(phone, "MAX_TOTAL", large * 2):
             self.assertTrue(self.pick([("a.csv", CARD), ("b.csv", CARD)])["ok"])
             self.assertEqual(len(self.phone.files), 2)
             out = self.pick([("a.csv", CARD), ("b.csv", CARD), ("c.csv", CARD)])
@@ -419,7 +422,11 @@ class Screens(PhoneCase):
         demo.write_csvs(folder, demo.build_events())
         keep("a year of files", self.pick([(f.name, f.read_text(encoding="utf-8")) for f in sorted(folder.rglob("*.csv"))]))
         keep("forgotten", self.phone.handle("forget"))
-        keep("not a bank file", self.pick([("<script>alert(1)</script>.csv", "<meta http-equiv=refresh content=0>,<a href=x>\n1,2\n")]))
+        # Windows has no file called this, so there the file's words carry the code alone. The browser tests pick
+        # a file with a name like it on every run: in a browser the files live in the page's memory.
+        coded = "<script>alert(1)</script>.csv"
+        keep("not a bank file", self.pick([(coded if can_hold(self.root, phone.safe_name(coded, 0, set())) else "not a bank file.csv",
+                                            "<meta http-equiv=refresh content=0>,<a href=x>\n1,2\n")]))
         keep("rules alone", self.pick([("rules.json", '{"rules": []}')]))
         keep("broken rules", self.pick([("card.csv", CARD), ("rules.json", "{not json <img src=x>")]))
         keep("too many", self.phone.handle("look", {"files": [{"slot": n, "name": f"{n}.csv"} for n in range(phone.MAX_FILES + 1)]}))
