@@ -20,7 +20,8 @@ from finlib import demo, look, phone, phone_page  # noqa: E402
 
 TODAY = "2026-12-10"
 # A bank file whose name and whose payee are both written as code.
-CODE_NAME = "<img src=x onerror=alert(1)>.csv"
+CODE_NAME = "<img src=x onerror=alert(1)>.csv"        # a phone's browser can hold a file called this. Windows cannot.
+AMPERSAND_NAME = "R&D 'card' onerror=alert(1).csv"    # every file system can, and it still has to be shown as plain words
 CODE_FILE = "Date,Description,Amount\n" + "".join(
     f"2026-{m:02d}-01,PAYROLL ACME CORP,2500.00\n"
     f"2026-{m:02d}-05,<i id=code-mark>GYM</i> <img src=x onerror=alert(1)> CLUB,-31.17\n"
@@ -32,6 +33,16 @@ CARD = "Date,Description,Amount\n" + "".join(
 def text_of(html: str) -> str:
     """The words on a screen, as a person reads them."""
     return re.sub(r"\s+", " ", html_text.unescape(re.sub(r"<[^>]+>", " ", html)))
+
+
+def can_hold(folder: Path, name: str) -> bool:
+    """Whether this computer's file system takes a file called that."""
+    try:
+        (folder / name).write_text("", encoding="utf-8")
+        (folder / name).unlink()
+        return True
+    except OSError:
+        return False
 
 
 class PhoneCase(unittest.TestCase):
@@ -218,12 +229,18 @@ class OwnFiles(PhoneCase):
 
 class Hostile(PhoneCase):
     def test_a_name_and_a_payee_written_as_code_are_shown_as_plain_words(self):
-        out = self.pick([(CODE_NAME, CODE_FILE)])
+        files = [(AMPERSAND_NAME, CODE_FILE)]
+        if can_hold(self.root, CODE_NAME):    # the browser tests pick a file with this name on every run
+            files.append((CODE_NAME, CARD))
+        out = self.pick(files)
         self.assertTrue(out["ok"], self.phone.last_error)
         html = out["html"]
         self.assertNotIn("<img", html)
         self.assertNotIn("<i id=code-mark>", html)
-        self.assertGreaterEqual(html.count("&lt;img src=x onerror=alert(1)&gt;.csv"), 2)
+        self.assertNotIn("R&D", html)
+        self.assertGreaterEqual(html.count("R&amp;D "), 2)
+        if len(files) == 2:
+            self.assertGreaterEqual(html.count("&lt;img src=x onerror=alert(1)&gt;.csv"), 2)
         self.assertIn("&lt;/i&gt;", html.lower(), "the payee keeps its angle brackets, as text")
         self.assertNotIn("</i> <img", html.lower())
 
