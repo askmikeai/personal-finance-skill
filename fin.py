@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Your finances, kept on this computer.
 
+  python3 fin.py look FILES    a quick look at CSV exports with no setup: recurring charges, fees, spending
   python3 fin.py import        load new CSV exports from inbox/ into data/finances.db
   python3 fin.py serve         open the dashboard at http://127.0.0.1:8765
   python3 fin.py recurring     list recurring charges in the terminal
@@ -23,7 +24,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 
-from finlib import brief, cancel_guide, counseling, db, demo as demo_data, health, importer, report, server, simplefin  # noqa: E402
+from finlib import brief, cancel_guide, counseling, db, demo as demo_data, health, importer, look, look_page, report, server, simplefin  # noqa: E402
 from finlib.config import ConfigError  # noqa: E402
 
 NO_DATA = ("No transactions yet, so there is nothing to report. To bring your bank data in:\n"
@@ -158,6 +159,48 @@ def cmd_counseling_prep(args) -> None:
     print(f"Wrote {out.relative_to(ROOT)}")
 
 
+def cmd_look(args) -> None:
+    """No setup, nothing saved: read the CSV files named on the command line and say what is in them."""
+    import shutil
+    import tempfile
+    # Cancel steps and bank text hold characters that a Windows pipe cannot take by default. Never fail to print them.
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            if stream.isatty():
+                stream.reconfigure(errors="replace")
+            else:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+    scratch = None
+    inputs = list(args.files)
+    try:
+        if args.demo:
+            scratch = Path(tempfile.mkdtemp(prefix="money-look-demo-"))
+            demo_data.write_csvs(scratch, demo_data.build_events())
+            inputs = sorted(str(f) for f in scratch.rglob("*.csv"))
+        named_in_options = args.card + args.bank + args.invest + args.spending_positive + args.spending_negative
+        if not inputs and not named_in_options:
+            sys.exit("Give it the CSV files you exported from your bank or card, for example:\n"
+                     "  python3 fin.py look ~/Downloads/checking.csv ~/Downloads/card.csv\n"
+                     "To see what it does first, with made-up files:  python3 fin.py look --demo")
+        try:
+            found = look.run(inputs, card=args.card, bank=args.bank, invest=args.invest,
+                             spending_positive=args.spending_positive, spending_negative=args.spending_negative,
+                             separate=args.separate, rules=args.rules)
+        except ValueError as exc:
+            sys.exit(str(exc))
+    finally:
+        if scratch:
+            shutil.rmtree(scratch, ignore_errors=True)
+    if args.demo:
+        print("DEMO: these are made-up files, not anyone's accounts.\n")
+    print(look.render(found), end="")
+    if not args.no_page:
+        page = Path(args.page).expanduser()
+        page.parent.mkdir(parents=True, exist_ok=True)
+        page.write_text(look_page.render(found, demo=args.demo), encoding="utf-8")
+        print(f"\nPAGE: the same look as one page you can open in a browser or on a phone: {page}")
+
+
 def cmd_demo(args) -> None:
     demo_data.make_demo(ROOT)
     p = paths(True)
@@ -187,8 +230,25 @@ def main() -> None:
             sp.add_argument("--demo", action="store_true", help="use the fake demo data")
         if name == "serve":
             sp.add_argument("--port", type=int, default=8765)
+    lp = sub.add_parser("look", help="a quick look at CSV exports with no setup: recurring charges, fees and spending",
+                        description="Reads CSV files exported from a bank or card and reports recurring charges, fees and "
+                                    "spending. No setup, and nothing is saved except the page it writes.")
+    lp.add_argument("files", nargs="*", metavar="FILE", help="CSV files, or a folder of them")
+    for flag, text in (("--card", "this file is a credit card"), ("--bank", "this file is a bank account"),
+                       ("--invest", "this file is an investment account"),
+                       ("--spending-positive", "in this file, purchases are the positive amounts"),
+                       ("--spending-negative", "in this file, purchases are the negative amounts")):
+        lp.add_argument(flag, action="append", default=[], metavar="FILE", help=text + " (repeat for more files)")
+    lp.add_argument("--separate", action="store_true", help="treat every file as its own account")
+    lp.add_argument("--rules", metavar="PATH", help="a JSON file that names a payee or sets its category: "
+                    '{"rules": [{"match": "words from the bank\'s description", "name": "Rent", "category": "Rent"}]}')
+    lp.add_argument("--page", default="money-look.html", metavar="PATH", help="where to write the page (default: money-look.html here)")
+    lp.add_argument("--no-page", action="store_true", help="print the look only")
+    lp.add_argument("--demo", action="store_true", help="look at made-up demo files instead of your own")
     args = parser.parse_args()
-    if args.cmd == "import":
+    if args.cmd == "look":
+        cmd_look(args)
+    elif args.cmd == "import":
         run_import(args.demo)
     elif args.cmd == "serve":
         p = paths(args.demo)

@@ -12,10 +12,23 @@ Read the hard rules at the bottom before you do anything.
 | `finlib/` | the code: importers, categories, recurring charges, the balance forecast, bank sync, the web server |
 | `dashboard/` | the web page |
 | `tests/test_finlib.py` | the tests: `python3 -m unittest tests.test_finlib` |
+| `skills/` | the daily check and the no-setup look at files, each written as an agent skill |
 | `config.example/` | made-up examples of the settings files |
 | `config/`, `data/`, `inbox/`, `reports/` | the user's own settings and data. Private. Never committed. They may not exist yet. |
 
 Plain Python 3 with nothing to install. Run every command from this folder.
+
+## If the user gave you files and nothing is set up
+
+Someone may have sent you here from a chat, with bank or card files attached and no `config/` or `data/` folder. They want the quick look: which subscriptions and regular charges are in those files, what each costs, and what looks wrong.
+
+Read [skills/money-look/SKILL.md](skills/money-look/SKILL.md) and follow it. The command is:
+
+```bash
+python3 fin.py look "<their files, or the folder they are in>" --page "<where files for the user go>/money-look.html"
+```
+
+It needs no setup and keeps nothing. Before you report anything, read the `== ACCOUNTS ==` part of its output to check how each file was read, and tell the user about every line that starts with `GUESS:`. The hard rules at the bottom apply here too.
 
 ## The daily money check
 
@@ -119,6 +132,7 @@ Nobody is there to answer, so do not ask questions and do not wait for anything.
 
 - **See the dashboard.** It is at http://127.0.0.1:8765 while `python3 fin.py serve` is running in this folder.
 - **Import statements.** The user puts CSV files in the account folders inside `inbox/`. You run `python3 fin.py import` and report what it printed.
+- **Look at CSV files without importing them.** `python3 fin.py look FILES` reads them where they are and changes nothing in `config/` or `data/`. [skills/money-look/SKILL.md](skills/money-look/SKILL.md) says how to check its reading and how to answer.
 - **Change the program.** Run `python3 -m unittest tests.test_finlib` before and after. Use made-up names and numbers in tests and examples, never the user's.
 
 ## Hard rules

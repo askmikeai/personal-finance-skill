@@ -6,6 +6,8 @@ That daily check is a plain-text briefing. You can read it yourself, have a sche
 
 Everything stays in this folder. Nothing is uploaded. The one outside connection is optional bank sync through SimpleFIN, which can read your accounts and cannot move money.
 
+**On a phone, or no computer handy?** You can still find your subscriptions. Attach your bank and card files to a chat in the Claude app and it reads them with this program. [docs/phone.md](docs/phone.md) has the three steps. That way your files go to Claude, which the rest of this project never does: the page says exactly what is sent.
+
 ## What you get
 
 A dashboard in your web browser with six pages and a Settings button.
@@ -26,6 +28,7 @@ From the command line you also get:
 
 | Command | What it does |
 |---|---|
+| `python3 fin.py look FILES` | reads CSV files where they are, with no setup, and reports subscriptions, bills, fees and spending |
 | `python3 fin.py serve` | runs the dashboard; open http://127.0.0.1:8765 in your browser |
 | `python3 fin.py connect` | connects your banks through SimpleFIN (asks for a setup token) |
 | `python3 fin.py sync` | pulls new transactions and balances from SimpleFIN |
@@ -45,6 +48,38 @@ The `reports/` folder is private, like your data. A to-do item gets an "Open" bu
 - Nothing to install. The program uses only what comes with Python.
 
 The automated test workflow covers Windows, macOS and Linux. On Windows, use `py` (or `python`) wherever the examples say `python3`.
+
+## Start here: look at your files with no setup
+
+Download your transactions from your bank's website as CSV files (the [CSV section](#or-import-csv-files) below says where to find the button), then:
+
+```
+python3 fin.py look ~/Downloads/checking.csv ~/Downloads/card.csv
+```
+
+Give it every file you have, or a folder of them. It works out which file is which account, then prints:
+
+- every subscription and regular charge it finds, what each costs a month and a year, which account pays, and how to cancel it where the steps are known;
+- what is worth a second look: a charge that came twice, a price that went up, one service on two cards, fees and interest;
+- what you spend a month, by category and by payee.
+
+A charge from a company it has never heard of still counts as a subscription when it takes the same amount on a schedule, $100 or less at a time. Those are listed apart, as "not known by name", so you can say which are not. A payment from your bank account to a card whose file you also gave is matched to that card and left out of spending, whatever the card's bank is called.
+
+It also writes the same thing as one page, `money-look.html`, that you can open in a browser or send to your phone.
+
+There is nothing to set up and nothing is kept. It does not read or change `config/` or `data/`: it works in a scratch folder and deletes it. To try it on made-up files first: `python3 fin.py look --demo`.
+
+When it has to guess, it says so on a line that starts with `GUESS:` and names the option that turns the guess around:
+
+| Option | Use it when |
+|---|---|
+| `--card FILE` / `--bank FILE` | it took a credit card for a bank account, or the other way round |
+| `--spending-positive FILE` / `--spending-negative FILE` | a file lists purchases as positive numbers (or negative ones) and it read them backwards |
+| `--separate` | it joined two accounts whose files look alike |
+| `--rules FILE` | you want to name a payee or set its category, with a file like `config.example/rules.json`. A rule it cannot use, or one that matches nothing, is named in a `NOTE` |
+| `--page FILE` / `--no-page` | you want the page somewhere else, or not at all |
+
+A quick look cannot tell you what is available to spend or what is due: those need balances and due dates, which the dashboard below has.
 
 ## A quick look with demo data
 
@@ -113,7 +148,7 @@ You can use the dashboard without SimpleFIN, or use both.
 
 Importing again is safe. A file that was already imported is skipped, and so is any row that is already in the database.
 
-The importer knows the CSV layouts of Capital One, Apple Card, Bank of America, Wells Fargo, PNC and Fidelity. Other CSVs need a date column, a description column and either one amount column or separate debit and credit columns. A recognized header with no activity imports successfully with zero rows. Fidelity's trailing single-cell disclosure paragraphs are accepted; malformed rows between transactions or populated invalid transaction rows reject the whole file with row numbers and reasons. Fix the export and import again. A rejected file is not marked already imported.
+The importer knows the CSV layouts of Capital One, Apple Card, Bank of America, Wells Fargo, PNC and Fidelity. Other CSVs need a date column, a description column and either one amount column or separate debit and credit columns. Where every amount is a positive number and a column beside it says Debit or Credit on every row, that column decides which way the money went. A "Beginning balance" or "Ending balance" row with no amount is skipped. A recognized header with no activity imports successfully with zero rows. Fidelity's trailing single-cell disclosure paragraphs are accepted; malformed rows between transactions or populated invalid transaction rows reject the whole file with row numbers and reasons. Fix the export and import again. A rejected file is not marked already imported.
 
 For a generic credit-card CSV with one amount column, the program can infer the sign only from consistently signed issuer repayment labels, including `Payment`, `AUTOMATIC PAYMENT - THANK YOU` and `PAYMENT*THANK YOU` with a location suffix. Merchant names containing "payment", refunds and mixed-sign repayments do not establish a convention. Otherwise set `"amount_sign": 1` on that account in `config/accounts.json` if purchases are negative, or `"amount_sign": -1` if purchases are positive. This avoids turning a refund-only export into purchases. The setting also works for generic bank exports with reversed signs. Recognized formats and separate debit/credit columns keep their defined conventions.
 
@@ -190,6 +225,7 @@ Any AI coding agent that can run commands in this folder can do the daily check 
 
 - [AGENTS.md](AGENTS.md) tells an agent how to run the check, how to read the briefing, how to answer and what it must never do. Most coding agents read that file on their own when started in this folder.
 - [skills/money-check](skills/money-check/SKILL.md) is the same routine packaged as an agent skill. [skills/README.md](skills/README.md) says how to install it.
+- [skills/money-look](skills/money-look/SKILL.md) is the no-setup look at CSV files, as a skill. It is the one that works in the Claude app on a phone: see [docs/phone.md](docs/phone.md).
 
 Two things to know before you do this:
 
@@ -207,7 +243,7 @@ Two things to know before you do this:
 
 - Everything stays in this folder: the database in `data/`, your settings in `config/`, your CSV files in `inbox/`, and anything the program writes in `reports/`. Nothing is uploaded.
 - The only internet requests the program makes are to SimpleFIN, and only after you connect bank sync.
-- An AI agent is a separate thing. If you have one read your briefing or your files, that text goes to the agent's provider to be processed.
+- An AI agent is a separate thing. If you have one read your briefing or your files, that text goes to the agent's provider to be processed. Files you attach to a chat in the Claude app are sent to Claude in the same way.
 - `.gitignore` keeps your data out of git: `data/`, `config/`, `inbox/`, `statements/`, `reports/`, `demo/`, every `.db` and `.csv` file, and `dashboard/icons/` (logo files you add yourself).
 - **Never commit `config/` or `data/`.** If you publish your own copy of this project, check `git status` first and make sure none of those folders is listed.
 - CSV exports usually hold only the last four digits of a card number. Do not put passwords or full account numbers in this folder.
