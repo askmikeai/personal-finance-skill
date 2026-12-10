@@ -13,6 +13,7 @@ from html import escape
 
 from . import cancel_guide, look_page
 from .look import KIND_WORDS
+from .simplefin import BRIDGE_URL
 
 REREAD = "Change how a file was read"
 SAY_KIND = f"(use “{REREAD}”, below)"
@@ -41,11 +42,12 @@ def reword(text: str) -> str:
 
 
 def links(info: dict) -> list[str]:
-    """Every outside address a screen can link to: where the code lives, and the cancel pages of known services.
+    """Every outside address a screen can link to: where the code lives, SimpleFIN's own site, and the cancel pages
+    of known services.
 
     The page is given this list once, when it starts, and shows no screen holding a link to anywhere else
-    (phone/screen.mjs). None of it comes from a file."""
-    return sorted({info["repo"], *cancel_guide.addresses()})
+    (phone/screen.mjs). None of it comes from a file or from a bank."""
+    return sorted({info["repo"], BRIDGE_URL, *cancel_guide.addresses()})
 
 
 def _button(label: str, cmd: str, *, quiet: bool = False, busy: str = "") -> str:
@@ -58,18 +60,25 @@ def _short(repo: str) -> str:
 
 
 NOT_ENFORCED = ("This browser is not applying this page's safety rules. You can still look at files, and the page "
-                "still sends them nowhere, but the browser is not enforcing that here.")
-NOT_CHECKED = "The page could not check its safety rules in this browser. Reload the page to check again."
+                "still sends them nowhere, but the browser is not enforcing that here. Bank sync is switched off.")
+NOT_CHECKED = ("The page could not check its safety rules in this browser, so bank sync is switched off. "
+               "Reload the page to check again.")
+USERNAME = "SimpleFIN key"    # the name a password manager files the key under. The one value a box on a screen may carry.
 
 
 def home(info: dict, notice: str = "") -> str:
     said = f'<p class="notice" role="status">{escape(notice)}</p>' if notice else ""
     protected = info.get("protected")
     unsafe = "" if protected is True else f'<p class="notice">{escape(NOT_ENFORCED if protected is False else NOT_CHECKED)}</p>'
+    bank = info.get("bank") or {}
+    mine = bool(bank.get("connected") or bank.get("history"))    # someone with their banks here gets their money first
+    # Where bank sync is switched off, its card already points at the computer.
+    computer = "" if protected is not True and not mine else _link_button("What still needs a computer", "computer") + " "
     return (
         '<header><h1>Money Check</h1>'
         '<p class="muted">Find the subscriptions, bills and fees in your bank files. Free, and it runs on this phone.</p>'
-        + ('<p class="demo">Test version</p>' if info.get("test") else "") + "</header>" + unsafe + said +
+        + ('<p class="demo">Test version</p>' if info.get("test") else "") + "</header>" + unsafe + said
+        + (_bank_card(info) if mine else "") +
         '<section class="card"><h2>See it with made-up data</h2>'
         '<p class="muted">A made-up year of bank and card files, so you can see what it finds first.</p>'
         + _button("Try the demo", "demo", busy="Reading the made-up files…") + "</section>"
@@ -87,11 +96,32 @@ def home(info: dict, notice: str = "") -> str:
         "<p>You can pick one rules file (.json) together with your CSV files. It tells the program what a payee is, "
         'for example that "ACME PROPERTY" is your rent. The computer version has an example, config.example/rules.json.</p></details>'
         "</section>"
-        '<section class="card"><h2>Connect my banks</h2>'
-        '<p class="muted">Automatic bank sync is not on the phone yet. It works on a computer today, with SimpleFIN '
-        "($1.50 a month, paid to SimpleFIN).</p>"
-        + _button("Continue on your computer", "computer", quiet=True) + "</section>"
-        '<p class="foot">' + _link_button("About this page and your data", "about") + "</p>")
+        + ("" if mine else _bank_card(info)) +
+        '<p class="foot">' + computer + _link_button("About this page and your data", "about") + "</p>")
+
+
+def _bank_card(info: dict) -> str:
+    """The first screen's way in to bank sync, for where this phone stands."""
+    bank = info.get("bank") or {}
+    if bank.get("connected") or bank.get("history"):
+        if bank.get("connected"):
+            said = "Your accounts are connected through SimpleFIN."
+        elif bank.get("remembered"):
+            said = "Your bank history is saved on this phone. The key is not, so it cannot be brought up to date yet."
+        else:
+            said = ("Your bank history is in this page's memory until you close it. The page has no key now, so it "
+                    "cannot be brought up to date yet.")
+        return ('<section class="card"><h2>My banks</h2>' + f'<p class="muted">{said}</p>'
+                + _button("My money", "bank", busy="Opening…") + "</section>")
+    if info.get("protected") is not True:
+        return ('<section class="card"><h2>Connect my banks</h2>'
+                '<p class="muted">Bank sync is switched off in this browser, because the page could not confirm that the '
+                "browser is applying its safety rules. It works on a computer, with SimpleFIN ($1.50 a month, paid to SimpleFIN).</p>"
+                + _button("Continue on your computer", "computer", quiet=True) + "</section>")
+    return ('<section class="card"><h2>Connect my banks</h2>'
+            '<p class="muted">No files to download: SimpleFIN reads your banks for you ($1.50 a month, paid to SimpleFIN). '
+            "Your key and your bank data go only between this phone and SimpleFIN.</p>"
+            + _button("Connect my banks", "bank") + "</section>")
 
 
 def _link_button(label: str, cmd: str) -> str:
@@ -162,9 +192,10 @@ def on_computer(info: dict) -> str:
             "<header><h1>Continue on your computer</h1>"
             '<p class="muted">The phone page is new. These parts work on a computer today.</p></header>'
             '<section class="card"><h2>What the computer version adds</h2><ul class="note-list">'
-            "<li>Bank sync with SimpleFIN, so there are no files to download.</li>"
-            "<li>Balances, what is about to come out, and what is safe to spend.</li>"
-            "<li>A daily check, with reminders.</li>"
+            "<li>What is about to come out of your accounts, and what is safe to spend.</li>"
+            "<li>Card due dates and minimum payments.</li>"
+            "<li>A daily check, with reminders. A page only works while it is open.</li>"
+            "<li>History that keeps growing, with backups you control.</li>"
             "<li>With an AI agent: help cancelling a subscription or following up with a company.</li></ul></section>"
             '<section class="card"><h2>How to get it</h2>'
             "<p>On your computer, open this address and follow “Start here”:</p>"
@@ -188,11 +219,11 @@ def about(info: dict, *, ready_ms: int | None = None, look_ms: int | None = None
         speed.append(f"The last look took {_seconds(look_ms)}.")
     if protected is True:
         safety = ("This browser is applying the page's safety rules. With them on, the browser refuses any request this page "
-                  "makes to anywhere but this site, where the page's own files are. A link you tap opens outside the page, "
-                  "as on any site.")
+                  "makes to anywhere but two places: this site, where the page's own files are, and SimpleFIN, which bank "
+                  "sync asks for your balances and transactions. A link you tap opens outside the page, as on any site.")
     elif protected is False:
         safety = ("This browser is not applying the page's safety rules. Looking at files still works: the page's own code "
-                  "sends nothing, but the browser is not enforcing that here. Bank sync will stay switched off in this browser.")
+                  "sends nothing, but the browser is not enforcing that here. Bank sync is switched off in this browser.")
     else:
         safety = ("The page could not check whether this browser is applying its safety rules. Reload the page to check "
                   "again. Bank sync stays switched off until the check passes.")
@@ -210,11 +241,20 @@ def about(info: dict, *, ready_ms: int | None = None, look_ms: int | None = None
             '<section class="card"><h2>Your data</h2><ul class="note-list">'
             "<li>The files you pick are read on this phone. They are not sent anywhere.</li>"
             "<li>They are kept only in this page's memory, and are gone when you close it.</li>"
-            "<li>Nothing is cancelled, paid or changed. This page only reads.</li></ul></section>"
+            "<li>With bank sync, your key and your bank data go only between this phone and SimpleFIN. Nobody else "
+            "receives them: not this site, and not the people who made this page.</li>"
+            "<li>Nothing is cancelled, paid or changed. This page only reads, and a SimpleFIN key can only read.</li></ul></section>"
             f'<section class="card"><h2>Safety check</h2><p>{escape(safety)}</p></section>'
             f'<section class="card"><h2>Saving on this phone</h2><p>{escape(saving)}</p>'
-            '<p class="muted small">Nothing from your files is saved in this version. The page keeps one small note on this phone: '
-            "how many times it was opened here, and the date of the last time. That note only shows whether saving will work later.</p></section>"
+            '<ul class="note-list"><li>Nothing from the files you pick is ever saved.</li>'
+            "<li>Your SimpleFIN key and your bank history are saved only if you choose “Remember on this phone”. They are "
+            "then stored without extra encryption, so anyone who can open this browser on your unlocked phone can use them.</li>"
+            "<li>One exception: right after a setup token is used, the phone holds the new key until you say where it "
+            "should live. A token works once, and a reload must not lose the only key.</li>"
+            "<li>Safari can erase what a page saved after a week unused. Keep your key somewhere of your own as well.</li>"
+            "<li>The page also keeps one small note: how many times it was opened here, the date of the last time, "
+            "how many times it asked SimpleFIN today, and whether a key was ever used here.</li></ul>"
+            + _button("Key and data", "key", quiet=True) + "</section>"
             + ('<section class="card"><h2>Speed on this phone</h2>' + "".join(f"<p>{escape(line)}</p>" for line in speed)
                + '<p class="muted small">Measured by this page on this visit. It is not saved or sent.</p></section>' if speed else "") +
             '<section class="card"><h2>Who made it</h2>'
@@ -226,3 +266,284 @@ def about(info: dict, *, ready_ms: int | None = None, look_ms: int | None = None
             "<p>Python, running inside this browser with Pyodide. Pyodide is open source, under the Mozilla Public License 2.0. "
             "The page loads it from this site, never from another one.</p>"
             '<p><a href="NOTICE.txt" target="_blank" rel="noopener noreferrer">Open-source notices</a></p></section>')
+
+
+# ---------------------------------------------------------------- bank sync
+
+KIND_CHOICES = [("bank", "Bank account"), ("credit", "Credit card"), ("brokerage", "Investment account"),
+                ("skip", "Don't read this one")]
+KEY_STEPS = ("<details><summary>Keeping it in your phone's passwords</summary>"
+             "<p>Copy the key. Open your phone's Passwords app, or the password manager you use, and add a new login. "
+             f"For the website, use this page's address. For the user name, use “{USERNAME}”. Paste the key as the password.</p>"
+             "<p>Next time, tap the key box on this page and your phone offers to fill it in.</p></details>")
+
+
+def _notice(text: str) -> str:
+    return f'<p class="notice" role="status">{escape(text)}</p>' if text else ""
+
+
+def _top(cmd: str = "home") -> str:
+    return '<p class="topbar">' + _button("Back", cmd, quiet=True) + "</p>"
+
+
+def _simplefin_link(label: str) -> str:
+    return (f'<p class="address"><a href="{escape(BRIDGE_URL, quote=True)}" target="_blank" rel="noopener noreferrer">'
+            f"{escape(label)}</a></p>")
+
+
+def _remember_box(bank: dict) -> str:
+    if not bank.get("can_save"):
+        return ('<p class="muted small">This browser will not let the page save anything (private browsing does that), '
+                "so it cannot remember your key.</p>")
+    return ('<label class="check"><input type="checkbox" name="remember"' + (" checked" if bank.get("remembered") else "")
+            + "> <span>Remember on this phone</span></label>"
+            '<p class="muted small">Off: your key and your bank history stay in this page\'s memory and are gone when you '
+            "close it. On: both are saved on this phone, without extra encryption, so anyone who can open this browser "
+            "on your unlocked phone can use them.</p>")
+
+
+def _key_card(bank: dict) -> str:
+    """Where the key is, while nobody has decided where it should live. Nothing when that is settled."""
+    if not bank.get("connected") or bank.get("remembered") or not (bank.get("held") or bank.get("loose")):
+        return ""
+    if bank.get("held"):
+        where = ("A setup token works once, so this key is the only one you will get for it. This phone is holding it "
+                 "for now, so that a reload cannot lose it. Choose where it lives:")
+        buttons = (_button("Remember on this phone", "key_remember") + _copy_button()
+                   + _button("I saved it myself. Stop holding it.", "key_saved", quiet=True))
+    else:
+        where = ("A setup token works once, so this key is the only one you will get for it. It is only in this page's "
+                 "memory, and this browser will not let the page save it. Copy it somewhere safe before you close this page.")
+        buttons = _copy_button() + _button("I saved it myself", "key_saved", quiet=True)
+    return f'<section class="card"><h2>Save your key</h2><p>{where}</p>{buttons}{KEY_STEPS}</section>'
+
+
+def _copy_button() -> str:
+    return '<button type="button" class="btn quiet" data-copy="key_copy">Copy my key</button>'
+
+
+def connect(info: dict, notice: str = "") -> str:
+    """Two boxes: a setup token from SimpleFIN for a first time, or the key this page gave before."""
+    bank = info.get("bank") or {}
+    if info.get("protected") is not True:
+        why = NOT_ENFORCED if info.get("protected") is False else NOT_CHECKED
+        return (_top() + "<header><h1>Connect my banks</h1></header>" + _notice(notice)
+                + f'<section class="card"><p>{escape(why)}</p>'
+                '<p class="muted">Bank sync works on a computer.</p>'
+                + _button("Continue on your computer", "computer", quiet=True) + "</section>")
+    token = (
+        '<section class="card"><h2>First time</h2><ul class="note-list">'
+        "<li>Create a SimpleFIN account and link each of your banks there. It costs $1.50 a month, paid to SimpleFIN. "
+        "You sign in to your banks on SimpleFIN's site, never here.</li>"
+        "<li>In SimpleFIN, add a new app connection and copy the setup token it shows. A token works once.</li>"
+        "<li>Paste the token here and nowhere else. Do not paste it into a chat with an AI.</li></ul>"
+        + _simplefin_link("Open SimpleFIN") +
+        '<form data-cmd="connect" data-busy="Asking SimpleFIN…">'
+        '<label class="field"><span>Setup token</span>'
+        '<input type="text" name="token" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"></label>'
+        + _remember_box(bank) + '<button type="submit" class="btn">Connect</button></form>'
+        '<p class="muted small">After you tap Connect, keep this page open until it says Connected. If the token ends up '
+        "used and no key arrived, switch that connection off at SimpleFIN and make a new token.</p></section>")
+    key = (
+        '<section class="card"><h2>Been here before</h2>'
+        '<p class="muted">Paste the key this page gave you last time, or let your phone\'s passwords fill it in.</p>'
+        '<form data-cmd="connect" data-busy="Checking your key…">'
+        f'<input type="text" class="aside" name="username" autocomplete="username" value="{escape(USERNAME, quote=True)}">'
+        '<label class="field"><span>Your key</span>'
+        '<input type="password" name="key" autocomplete="current-password" autocapitalize="off" autocorrect="off" spellcheck="false"></label>'
+        + _remember_box(bank) + '<button type="submit" class="btn">Connect with my key</button></form></section>')
+    first = not info.get("banked")    # someone whose key was used on this phone before is here to paste it again
+    return (_top() + "<header><h1>Connect my banks</h1>"
+            '<p class="muted">SimpleFIN reads your banks for you. This page asks it for your balances and transactions. '
+            "It can only read: it has no way to move money.</p></header>" + _notice(notice)
+            + (token + key if first else key + token) +
+            '<p class="muted small">This page is not part of SimpleFIN or of any bank.</p>')
+
+
+def connected(info: dict) -> str:
+    """Shown for a moment, between SimpleFIN giving the key and the list of accounts arriving."""
+    return ('<header><h1>Connected</h1><p class="muted">SimpleFIN gave this page a key. Reading your accounts…</p></header>'
+            + _key_card(info.get("bank") or {}))
+
+
+def _messages(messages: list[dict]) -> str:
+    said = [str(m.get("msg") or "") for m in messages if isinstance(m, dict) and m.get("msg")]
+    if not said:
+        return ""
+    return ('<section class="card"><h2>SimpleFIN says</h2><ul class="note-list">'
+            + "".join(f"<li>{escape(text)}</li>" for text in said) + "</ul>"
+            '<p class="muted small">A bank that needs signing in to again is fixed at SimpleFIN, not here.</p></section>')
+
+
+def accounts(info: dict, rows: list[dict], messages: list[dict], notice: str = "", *, more: int = 0) -> str:
+    """Every account SimpleFIN lists. The ones nobody has decided about get a choice."""
+    bank = info.get("bank") or {}
+    words = dict(KIND_CHOICES)
+    new, left, old, foreign = [], [], [], []
+    for n, row in enumerate(rows):
+        if row["settled"]:
+            old.append(f'<li><div class="line"><span class="name">{escape(row["name"])}</span>'
+                       f'<span class="amount">{escape(words.get(row["kind"], ""))}</span></div></li>')
+        elif not row["usd"]:
+            foreign.append(f'<li>{escape(row["name"])} is in {escape(row["currency"] or "a currency this page does not know")}. '
+                           "Only US dollar accounts can be read, so it is left out.</li>")
+        else:
+            (left if row.get("left_out") else new).append(
+                f'<fieldset><legend>{escape(row["name"])}</legend><label class="field"><span>What it is</span>'
+                + _choice(f"type:{n}", KIND_CHOICES, row["kind"]) + "</label></fieldset>")
+    if not rows:
+        body = ('<section class="card"><p>SimpleFIN lists no accounts yet. Link a bank at SimpleFIN first, then check again.</p>'
+                + _simplefin_link("Open SimpleFIN") + _button("Check again", "accounts", busy="Reading your accounts…") + "</section>")
+    else:
+        body = ""
+        if new or left or foreign:
+            body += ('<section class="card"><h2>' + ("New here" if new or not left else "Left out") + "</h2>"
+                     '<p class="muted small">Say what each account is. That is how the page tells spending from card payments. '
+                     "Once an account is being read, what it is cannot be changed without erasing and connecting again. "
+                     "One you leave out can be added later.</p>"
+                     '<form data-cmd="accounts_save" data-busy="Reading your transactions…">' + "".join(new)
+                     + ("<h3>Left out earlier</h3>" if new and left else "") + "".join(left)
+                     + ('<ul class="note-list">' + "".join(foreign) + "</ul>" if foreign else "")
+                     + '<button type="submit" class="btn">' + ("Read these accounts" if new else "Save" if left else "Go on")
+                     + "</button></form></section>")
+        if old:
+            body += ('<section class="card"><h2>Being read</h2><ul class="rows">' + "".join(old) + "</ul>"
+                     + ("" if new or left or foreign else _button("See my money", "bank")) + "</section>")
+        if more > 0:
+            body += f'<p class="muted small">SimpleFIN lists {more} more than this page can show.</p>'
+    return (_top("bank" if bank.get("history") else "home") + "<header><h1>Your accounts</h1>"
+            '<p class="muted">These are the accounts SimpleFIN lists for you.</p></header>'
+            + _notice(notice) + _key_card(bank) + _messages(messages) + body)
+
+
+def bank_problem(bank: dict, message: str) -> str:
+    """SimpleFIN could not be asked, or said no. The key, if there is a new one, still has to be saved."""
+    return (_top() + "<header><h1>Could not read your accounts</h1></header>"
+            f'<section class="card"><p>{escape(message)}</p>'
+            + _button("Try again", "accounts", busy="Reading your accounts…")
+            + _button("Key and data", "key", quiet=True) + "</section>" + _key_card(bank))
+
+
+def _when(stamp: str | None) -> str:
+    """A saved time, as a day and an hour. Empty when there is none."""
+    if not stamp or len(stamp) < 16:
+        return ""
+    try:
+        day = look_page._day(stamp)
+    except ValueError:
+        return ""
+    return f"{day} at {stamp[11:16]}"
+
+
+def _balances(state: dict, mine: list[dict]) -> str:
+    kinds = {a["id"]: a["type"] for a in mine}
+    names = {a["id"]: a["name"] for a in mine}
+    rows = []
+    for a in state.get("accounts", []):
+        kind = kinds.get(a.get("account"))
+        if not kind or a.get("balance_cents") is None:
+            continue
+        raw, available = a["balance_cents"], a.get("available_cents")
+        if kind == "credit":
+            figure, word = abs(raw), "owed"
+        elif kind == "bank" and available is not None:
+            figure, word = available, "available"
+        else:
+            figure, word = raw, "balance" if kind == "bank" else "worth"
+        try:
+            asof = f" · {look_page._day(a['balance_date'])}" if a.get("balance_date") else ""
+        except ValueError:
+            asof = ""
+        rows.append(f'<li><div class="line"><span class="name">{escape(names[a["account"]])}</span>'
+                    f'<span class="amount">{escape(look_page.money(figure))}</span></div>'
+                    f'<div class="sub"><span>{escape(KIND_WORDS[kind])} · {word}{escape(asof)}</span></div></li>')
+    if not rows:
+        return ""
+    return ('<section class="card"><h2>Balances</h2><p class="muted small">As your banks last reported them to SimpleFIN. '
+            "A card shows what is owed.</p>" f'<ul class="rows">{"".join(rows)}</ul></section>')
+
+
+def money(info: dict, state: dict, mine: list[dict], found: dict | None, why: str = "", notice: str = "") -> str:
+    """Balances, then the look at whatever history there is."""
+    bank = info.get("bank") or {}
+    synced = _when(state.get("last_sync"))
+    facts = []
+    if found:
+        r = found["range"]
+        facts.append(f'{len(found["accounts"])} account{"s" * (len(found["accounts"]) != 1)}, {found["transactions"]:,} transactions, '
+                     f'{look_page._day(r["from"])} to {look_page._day(r["to"])}.')
+    facts.append(f"Last synced {synced}." if synced else "Not synced yet.")
+    head = ("<header><h1>My money</h1>" + f'<p class="muted">{escape(" ".join(facts))}</p>'
+            + ('<p class="demo">Test version</p>' if info.get("test") else "") + "</header>")
+    if bank.get("connected"):
+        waiting = state.get("needs_matching") or 0
+        sync = ('<section class="card"><h2>Bring it up to date</h2>'
+                '<p class="muted small">Banks report about once a day, so once a day is plenty.</p>'
+                + _button("Sync now", "sync", busy="Asking your banks…")
+                + (_button(f"{waiting} new account{'s' * (waiting != 1)} to look at", "accounts", quiet=True, busy="Reading your accounts…")
+                   if waiting else _button("Accounts", "accounts", quiet=True, busy="Reading your accounts…")) + "</section>")
+    else:
+        sync = ('<section class="card"><h2>Bring it up to date</h2>'
+                '<p class="muted">This page has no key now, so it cannot ask your banks. Connect again with your key.</p>'
+                + _button("Connect", "reconnect") + "</section>")
+    if found:
+        inner = look_page.body(found, False, inline=False, head=False)
+    else:
+        inner = f'<section class="card"><p>{escape(why or "There is no history to show yet. Sync to bring it in.")}</p></section>'
+    last = ('<section class="card"><h2>What needs a computer</h2>'
+            '<p class="muted small">What is about to come out of your accounts, what is safe to spend, card due dates and '
+            "a daily check with reminders are not on the phone yet. They work on a computer today.</p>"
+            + _button("Continue on your computer", "computer", quiet=True) + "</section>"
+            '<section class="card"><h2>Key and data</h2>'
+            '<p class="muted small">Where your key is, how to forget it, and how to erase everything here.</p>'
+            + _button("Key and data", "key", quiet=True) + "</section>")
+    return (_top() + head + _notice(notice) + _key_card(bank) + _messages(state.get("messages") or [])
+            + _balances(state, mine) + sync + inner + last)
+
+
+def key(info: dict, notice: str = "") -> str:
+    bank = info.get("bank") or {}
+    if not bank.get("connected"):
+        where = "This page has no key now."
+    elif bank.get("remembered") and not bank.get("can_save"):
+        where = ("It was meant to be saved on this phone, but the phone did not take the last save. Copy the key somewhere "
+                 "safe: it may be gone after a reload.")
+    elif bank.get("remembered"):
+        where = ("Saved on this phone, together with your bank history. They are stored without extra encryption: anyone "
+                 "who can open this browser on your unlocked phone can use them.")
+    elif bank.get("held"):
+        where = "This phone is holding it until you choose where it lives."
+    elif bank.get("loose"):
+        where = ("Only in this page's memory, and the page cannot save it here. Copy it somewhere safe before you close "
+                 "this page: a setup token works once, so there is no second key.")
+    else:
+        where = "Only in this page's memory. It is gone from this phone when you close the page."
+    buttons = ""
+    if bank.get("connected"):
+        if not bank.get("remembered") and bank.get("can_save"):
+            buttons += _button("Remember on this phone", "key_remember")
+        buttons += _copy_button()
+        if bank.get("held"):
+            buttons += _button("I saved it myself. Stop holding it.", "key_saved", quiet=True)
+        if bank.get("remembered"):
+            buttons += _button("Stop remembering on this phone", "key_unremember", quiet=True)
+        buttons += _button("Forget the key on this phone", "key_forget", quiet=True)
+    return (_top("bank" if bank.get("connected") or bank.get("history") else "home")
+            + "<header><h1>Key and data</h1></header>" + _notice(notice)
+            + f'<section class="card"><h2>Your SimpleFIN key</h2><p>{escape(where)}</p>{buttons}'
+            + (KEY_STEPS if bank.get("connected") else "") + "</section>"
+            '<section class="card"><h2>Switching it off for good</h2>'
+            "<p>Forgetting the key here does not switch it off. To do that, sign in at SimpleFIN and delete this "
+            "connection from your apps there. A key that is switched off is useless to anyone who has a copy.</p>"
+            + _simplefin_link("Open SimpleFIN") + "</section>"
+            '<section class="card"><h2>Erase everything</h2>'
+            '<p class="muted">Removes the key, your bank history and every note this page saved on this phone.</p>'
+            + _button("Erase everything…", "erase", quiet=True) + "</section>")
+
+
+def erase() -> str:
+    return (_top("key") + "<header><h1>Erase everything?</h1></header>"
+            '<section class="card"><p>This removes the key, your bank history and every note this page saved on this phone. '
+            "It cannot be undone here.</p>"
+            "<p>It does not switch the key off at SimpleFIN. Do that at SimpleFIN if you are done with it.</p>"
+            + _button("Erase everything", "erase_go", busy="Erasing…") + _button("Keep it", "key", quiet=True) + "</section>")

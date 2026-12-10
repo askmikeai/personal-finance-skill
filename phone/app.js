@@ -78,6 +78,7 @@ const pending = new Map();
 
 // How long things took on this visit, in ms, for the About screen. Kept in this page's memory only.
 const LOOKS = new Set(["demo", "look", "look_again"]);
+const COMMAND = /^[a-z_]{1,40}$/;
 let readyMs = null;    // from opening the page to the first screen being shown
 let lookMs = null;     // the last look, from the tap to its screen being shown
 
@@ -231,6 +232,11 @@ async function run(cmd, args = {}, files = null, words = "") {
   if (!show(out)) return;
   if (cmd === "start") readyMs = Math.round(performance.now());    // performance.now() counts from the page being opened
   else if (LOOKS.has(cmd)) lookMs = Math.round(performance.now() - began);
+  // The program can ask for one more step straight away: after a key arrives, the list of accounts.
+  const next = out.next;
+  if (next && typeof next.cmd === "string" && COMMAND.test(next.cmd)) {
+    await run(next.cmd, {}, null, typeof next.busy === "string" ? next.busy : "");
+  }
 }
 
 window.addEventListener("popstate", (event) => {
@@ -296,10 +302,60 @@ async function shareAddress(button) {
   setTimeout(() => { button.textContent = label; }, 2500);
 }
 
+// Copies the SimpleFIN key to the phone's clipboard, so its owner can put it in a password manager.
+// The key goes from the program to the clipboard and nowhere else: it is never put on a screen.
+async function copyKey(button) {
+  if (working || !ready || !navigator.clipboard) {
+    if (!navigator.clipboard) trouble("This browser will not let the page copy. Use “Remember on this phone” instead.");
+    return;
+  }
+  working = true;
+  const label = button.textContent;
+  let answer = null;
+  const key = send(button.dataset.copy, {}).then((out) => {
+    answer = out;
+    if (!out.ok || typeof out.copy !== "string" || !out.copy) throw new Error("no key");
+    return out.copy;
+  });
+  key.catch(() => {});
+  let copied = false;
+  try {
+    // Safari lets a page copy only while a tap is being handled, so the clipboard is handed a promise now and
+    // the key when it arrives.
+    const text = key.then((value) => new Blob([value], { type: "text/plain" }));
+    await navigator.clipboard.write([new ClipboardItem({ "text/plain": text })]);
+    copied = true;
+  } catch {
+    try {
+      await navigator.clipboard.writeText(await key);   // browsers that take only plain text
+      copied = true;
+    } catch {
+      copied = false;
+    }
+  } finally {
+    working = false;
+  }
+  if (answer && answer.ok && typeof answer.html === "string") {
+    show(answer);    // there was no key to copy, and the program sent a screen saying so
+    return;
+  }
+  if (!copied) {
+    trouble("This browser would not copy the key. Use “Remember on this phone” instead, or try again.");
+    return;
+  }
+  button.textContent = "Copied. Paste it somewhere safe.";
+  setTimeout(() => { button.textContent = label; }, 4000);
+}
+
 screen.addEventListener("click", (event) => {
   const share = event.target.closest("button[data-share]");
   if (share) {
     shareAddress(share);
+    return;
+  }
+  const copy = event.target.closest("button[data-copy]");
+  if (copy) {
+    if (!copy.disabled) copyKey(copy);
     return;
   }
   const button = event.target.closest("button[data-cmd]");

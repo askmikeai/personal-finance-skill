@@ -27,9 +27,11 @@ globalThis.XMLHttpRequest = class {
   send(...body) {
     asked.push(["send", ...body]);
     if (answer.fail) throw new Error(answer.fail);
-    this.status = answer.status;
-    this.responseText = answer.text;
-    this.responseURL = answer.landed || this.url;
+    // answer.by: a made-up SimpleFIN that answers each request by what was asked (tests/phone_bank.py).
+    const now = answer.by ? answer.by(asked) : answer;
+    this.status = now.status;
+    this.responseText = now.text;
+    this.responseURL = now.landed || this.url;
   }
 };
 
@@ -261,3 +263,111 @@ said
   assert.match(said(`simplefin.fetch("https://made-up-user:pw@simplefin.org.evil.example/simplefin")`), /doesn't look like a SimpleFIN address/);
   assert.deepEqual(asked, [], "nothing is sent to an address that is not SimpleFIN's");
 });
+
+
+// ---------------------------------------------------------------- bank sync
+
+const BANK_DAY = "2026-12-01";   // tests/phone_bank.py, TODAY: the made-up bank's year ends the day before
+const bankScript = path.join(root, "tests", "phone_bank.py");
+const secrets = ["made-up-password-9f3", "made-up-user", "MADE-UP-TOKEN-7c1"];
+
+// The made-up SimpleFIN, asked the way a browser would ask the real one: by the last request Python made.
+function madeUpBank(log) {
+  const sent = log.lastIndexOf(log.findLast((entry) => entry[0] === "open"));
+  const [, method, url] = log[sent];
+  const login = log.slice(sent).find((entry) => entry[0] === "header" && entry[1] === "Authorization");
+  return JSON.parse(execFileSync(python, [bankScript, method, url, login ? login[2] : "-", BANK_DAY], { cwd: root, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }));
+}
+
+// The same commands in ordinary Python on this computer, where the made-up bank is asked directly.
+function bankOnComputer(commands) {
+  const script = `
+import json, shutil, sys, tempfile
+from pathlib import Path
+sys.path.insert(0, ${JSON.stringify(root)})
+sys.path.insert(0, ${JSON.stringify(path.join(root, "tests"))})
+import phone_bank
+from finlib import phone
+scratch = Path(tempfile.mkdtemp())
+app = phone.Phone(scratch / "keep", scratch / "session", build={"repo": "https://github.com/example/money"},
+                  claimer=phone_bank.claimer(), fetcher=phone_bank.fetcher())
+out = [app.handle(cmd, args) for cmd, args in json.loads(sys.argv[1])]
+shutil.rmtree(scratch, ignore_errors=True)
+print(json.dumps(out))
+`;
+  return JSON.parse(execFileSync(python, ["-c", script, JSON.stringify(commands)], { cwd: root, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }));
+}
+
+test("bank sync gives the same screens inside Pyodide as on a computer, and sends SimpleFIN only the login", () => {
+  const token = Buffer.from("https://beta-bridge.simplefin.org/simplefin/claim/MADE-UP-TOKEN-7c1").toString("base64");
+  const commands = [
+    ["start", { protected: true, can_save: true, today: BANK_DAY }], ["bank", {}], ["connect", { token }], ["accounts", {}],
+    ["accounts_save", { "type:6": "skip" }], ["key", {}], ["sync", {}], ["key_remember", {}], ["bank", {}], ["home", {}],
+    ["key_unremember", {}], ["key_saved", {}], ["key_forget", {}], ["bank", {}], ["erase", {}], ["erase_go", {}],
+  ];
+  run(`bank = phone.Phone("/bank-keep", "/bank-session", build={"repo": "https://github.com/example/money"})`);
+  const onBank = ([cmd, args]) => JSON.parse(run(`bank.handle_json(${JSON.stringify(cmd)}, ${JSON.stringify(JSON.stringify(args))})`));
+  const where = {};
+  asked.length = 0;
+  answer = { by: madeUpBank };
+  let here;
+  try {
+    here = commands.map((command) => {
+      const out = onBank(command);
+      // What is where on the phone after each step, by the names of the files alone.
+      where[command[0]] = JSON.parse(run(`
+import os
+json.dumps(sorted(os.path.join(folder, name)[1:] for top in ("/bank-keep", "/bank-session") for folder, _, names in os.walk(top) for name in names))
+`));
+      return out;
+    });
+  } finally {
+    answer = { status: 200, text: "" };
+  }
+  const there = bankOnComputer(commands);
+  // Two things differ by design, both read from the clock: the hour of the sync, and how many minutes are left to
+  // wait before the next one (a second ticking over between the two runs moves that count from 11 to 10).
+  const steady = (html) => html.replace(/Last synced [A-Z][a-z]{2} \d{1,2}, \d{4} at \d\d:\d\d\./g, "Last synced.")
+    .replace(/try again in \d+ minutes?\./g, "try again in a few minutes.");
+  for (const [n, [cmd]] of commands.entries()) {
+    assert.equal(here[n].ok, true, `${cmd}: ${run("bank.last_error")}`);
+    assert.equal(there[n].ok, true, cmd);
+    assert.equal(sha(steady(here[n].html)), sha(steady(there[n].html)), `${cmd} (step ${n + 1}): the screen made inside Pyodide differs from the one made by ordinary Python`);
+    assert.deepEqual([here[n].save, here[n].next, here[n].title], [there[n].save, there[n].next, there[n].title], cmd);
+    for (const secret of secrets) assert.equal(JSON.stringify(here[n]).includes(secret), false, `${cmd}: a screen holds part of the key or the token`);
+  }
+  assert.match(here[4].html, /7 accounts, \d+ transactions,/);
+  assert.match(here[4].html, /Subscriptions found/);
+  assert.match(here[6].html, /Synced a few minutes ago\./);
+
+  // Where the key and the history were, step by step.
+  assert.deepEqual(where.connect, ["bank-keep/hold/simplefin_access", "bank-keep/phone.json", "bank-session/bank/data/simplefin_access"]);
+  assert.equal(where.accounts_save.includes("bank-session/bank/data/finances.db"), true);
+  assert.equal(where.accounts_save.some((name) => name.startsWith("bank-keep/bank/")), false, "Remember was off: nothing of bank sync is saved but the held key");
+  assert.equal(where.key_remember.includes("bank-keep/bank/data/finances.db"), true);
+  assert.equal(where.key_remember.includes("bank-keep/bank/data/simplefin_access"), true);
+  assert.equal(where.key_remember.some((name) => name.startsWith("bank-session/") || name.includes("hold")), false);
+  assert.equal(where.key_unremember.some((name) => name.startsWith("bank-keep/bank")), false);
+  assert.equal(where.key_forget.some((name) => name.endsWith("simplefin_access")), false);
+  assert.equal(where.key_forget.includes("bank-session/bank/data/finances.db"), true, "forgetting the key keeps the history");
+  assert.deepEqual(where.erase_go, []);
+
+  // What left for SimpleFIN: one claim with nothing attached, then three requests carrying the login as a header.
+  const opened = asked.filter((entry) => entry[0] === "open");
+  assert.deepEqual(opened.map((entry) => entry[1]), ["POST", "GET", "GET", "GET"]);
+  assert.deepEqual(opened.map((entry) => entry[3]), [false, false, false, false]);
+  assert.equal(opened[0][2], "https://beta-bridge.simplefin.org/simplefin/claim/MADE-UP-TOKEN-7c1");
+  for (const [, , url] of opened.slice(1)) {
+    assert.equal(url.startsWith("https://beta-bridge.simplefin.org/simplefin/accounts?version=2"), true);
+    assert.equal(secrets.some((secret) => url.includes(secret)), false, "the login is never part of an address");
+  }
+  assert.equal(opened[1][2].includes("balances-only=1"), true, "the list of accounts asks for no transactions");
+  const headers = asked.filter((entry) => entry[0] === "header");
+  assert.deepEqual(headers, Array(3).fill(["header", "Authorization", "Basic " + Buffer.from("made-up-user:made-up-password-9f3").toString("base64")]));
+  assert.deepEqual(asked.filter((entry) => entry[0] === "send"), Array(4).fill(["send"]), "and no request carries a body");
+  const nothing = onBank(["key_copy", {}]);
+  assert.equal(nothing.ok, true);
+  assert.equal("copy" in nothing, false, "after erasing there is no key to hand over");
+  assert.equal(run("bank.last_error"), "");
+});
+

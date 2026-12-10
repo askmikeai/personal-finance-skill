@@ -28,12 +28,11 @@ PHONE = ROOT / "phone"
 PYODIDE = ROOT / "node_modules" / "pyodide"
 ORIGIN = "https://example-money.github.io"
 REPO = "https://github.com/example-money/personal-finance-skill"
+# The one address in here that is not the page's own is SimpleFIN's, which bank sync asks for balances and transactions.
 POLICY = ("default-src 'none'; script-src https://example-money.github.io 'wasm-unsafe-eval'; worker-src blob:; "
-          "connect-src https://example-money.github.io; style-src https://example-money.github.io; "
+          "connect-src https://example-money.github.io https://*.simplefin.org; style-src https://example-money.github.io; "
           "img-src https://example-money.github.io data:; manifest-src https://example-money.github.io; "
           "form-action 'none'; base-uri 'none'")
-# Only the live check of SimpleFIN's demo bank (tests/phone_live/) is built with these. The page itself is not.
-BANK_POLICY = POLICY.replace("connect-src https://example-money.github.io;", "connect-src https://example-money.github.io https://*.simplefin.org;")
 COMMIT = "0123456789abcdef0123456789abcdef01234567"
 
 
@@ -70,9 +69,12 @@ class Rules(unittest.TestCase):
     def test_the_rules_are_exactly_these(self):
         # Loosening a rule has to show up here as a changed line that someone reads.
         self.assertEqual(build.policy(ORIGIN), POLICY)
-        self.assertNotIn("simplefin", build.policy(ORIGIN), "this version has no bank sync, so its rules name no bank service")
-        self.assertEqual(build.policy(ORIGIN, bank=True), BANK_POLICY)
-        self.assertNotEqual(POLICY, BANK_POLICY)
+        # Requests may go to two places and no third: the page's own address and SimpleFIN's.
+        self.assertEqual(re.findall(r"connect-src ([^;]*);", build.policy(ORIGIN)), [f"{ORIGIN} https://*.simplefin.org"])
+        self.assertEqual(sorted(set(re.findall(r"[a-z]+://[^ ;]+", build.policy(ORIGIN)))), ["https://*.simplefin.org", ORIGIN])
+        self.assertEqual(build.BANK, "https://*.simplefin.org")
+        with self.assertRaises(TypeError):
+            build.policy(ORIGIN, bank=False)    # there is one set of rules, and no switch that makes another
 
     def test_the_address_cannot_smuggle_in_another_rule(self):
         for bad in ("https://a.example/path", "https://a.example/", "https://a.example; script-src *", "https://a.example 'unsafe-inline'",

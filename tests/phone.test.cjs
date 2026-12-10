@@ -2,6 +2,7 @@
 
      node tests/phone.test.cjs                          Chrome's engine, then Safari's
      FINANCE_PHONE_ENGINES=webkit node tests/phone.test.cjs
+     FINANCE_PHONE_PARTS=bank node tests/phone.test.cjs  only bank sync (or "page" for everything else)
 
    tests/phone_fixture.py builds the page and serves it the way the published page is served. Everything picked
    or shown here is made up. */
@@ -105,6 +106,24 @@ const refusedScreens = (trap) => [
   `<input type="password" name="files">`,
   `<input type="file" name="upload">`,
   `<input type="checkbox" name="separate" value="x">`,
+  // the boxes for a key and a setup token: each is exactly the box this page has, and arrives empty
+  `<input type="text" name="key" autocomplete="current-password">`,                       // a key's box always hides what is typed
+  `<input type="password" name="key">`,
+  `<input type="password" name="key" autocomplete="off">`,
+  `<input type="password" name="key" autocomplete="current-password" value="filled-in">`,   // and never arrives filled in
+  `<input type="text" name="token" autocomplete="off" value="filled-in">`,
+  `<input type="text" name="token">`,
+  `<input type="password" name="token" autocomplete="off">`,
+  `<input type="text" name="username" autocomplete="username" class="aside" value="someone@example.com">`,
+  `<input type="text" name="username" autocomplete="username" class="aside">`,
+  `<input type="text" name="username" autocomplete="username" value="SimpleFIN key">`,
+  `<input type="hidden" name="key" value="x">`,
+  `<input type="checkbox" name="remember" class="aside">`,
+  `<input type="text" name="other" autocomplete="off">`,
+  `<input type="text" name="token" autocomplete="off" autocapitalize="on">`,
+  `<button type="button" data-copy="look">x</button>`,
+  `<button type="button" data-copy="${trap}copy">x</button>`,
+  `<select name="type:100"></select>`,
   `<select name="kind:0" onchange="window.ran = 1"></select>`,
   `<select name="other"></select>`,
   `<span data-w="100%"></span>`,
@@ -125,6 +144,13 @@ const shownScreens = [
   `<form data-cmd="look" data-busy="x"><label class="field"><span>x</span><input type="file" name="files" multiple accept=".csv"></label>`
     + `<fieldset><legend>&lt;img&gt;</legend><select name="kind:39"><option value="" selected>x</option></select></fieldset>`
     + `<label class="check"><input type="checkbox" name="separate" checked></label><button type="submit" class="btn">x</button></form>`,
+  `<form data-cmd="connect" data-busy="x"><label class="field"><span>x</span>`
+    + `<input type="text" name="token" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"></label>`
+    + `<label class="check"><input type="checkbox" name="remember"> <span>x</span></label><button type="submit" class="btn">x</button></form>`,
+  `<form data-cmd="connect"><input type="text" class="aside" name="username" autocomplete="username" value="SimpleFIN key">`
+    + `<input type="password" name="key" autocomplete="current-password" autocapitalize="off" autocorrect="off" spellcheck="false">`
+    + `<label class="check"><input type="checkbox" name="remember" checked></label></form>`,
+  `<button type="button" class="btn quiet" data-copy="key_copy">x</button><form data-cmd="accounts_save"><select name="type:7"></select></form>`,
   `<ul class="bars"><li title="x"><div class="line"><span class="bar" data-w="42.5"></span></div></li></ul>`
     + `<details><summary>x</summary><p>y</p></details><footer><p>x</p></footer><p class="key"><i></i>x</p><h3>x</h3>`,
 ];
@@ -457,7 +483,7 @@ async function check(engine, where, bigFiles) {
     assert.equal(await page.locator("#busy").isVisible(), false);
 
     // ---- what the phone cannot do yet says so, and points at the computer
-    await button("Continue on your computer").click();
+    await button("What still needs a computer").click();
     await heading("Continue on your computer").waitFor();
     assert.match(await screenText(), /github\.com\/example\/personal-finance-skill/);
     await button("Back").click();
@@ -469,7 +495,7 @@ async function check(engine, where, bigFiles) {
     assert.equal(await page.evaluate(async () => (await navigator.serviceWorker.getRegistrations()).length), 0);
     assert.equal(await page.evaluate(() => document.cookie), "");
     assert.deepEqual(errors, [], "the page must not log errors");
-    assert.deepEqual(elsewhere, [], "every request goes to the page's own address");
+    assert.deepEqual(elsewhere, [], "every request goes to the page's own address: nothing here asked for bank sync");
 
     // ---- with the rules on, nothing reaches another server
     watching = false;
@@ -501,7 +527,8 @@ async function check(engine, where, bigFiles) {
     await button("About this page and your data").click();
     await heading("About this page").waitFor();
     assert.match(await screenText(), /is not applying the page's safety rules/, "the page notices when its rules are missing");
-    assert.match(await screenText(), /Bank sync will stay switched off in this browser\./);
+    assert.match(await screenText(), /Bank sync is switched off in this browser\./);
+    assert.equal(await button("Connect my banks").count(), 0, "no way into bank sync is offered where the rules are not on");
     // ---- a screen is read apart from the page, so nothing in it is fetched while it is read: here, where no rule would stop it
     await trapSeen(where, true);
     const turnedAway = await page.evaluate(async (all) => {
@@ -542,7 +569,8 @@ async function check(engine, where, bigFiles) {
     // The check asks for one of the page's own files a second time. Here that one request fails, and the loading of the file does not.
     await page.route("**/config.mjs", (route) => (route.request().resourceType() === "fetch" ? route.abort() : route.continue()));
     await open(where.page);
-    assert.match(await screenText(), /The page could not check its safety rules in this browser\. Reload the page to check again\./);
+    assert.match(await screenText(), /The page could not check its safety rules in this browser, so bank sync is switched off\. Reload the page to check again\./);
+    assert.equal(await button("Connect my banks").count(), 0, "and offers no way into bank sync until the check passes");
     await button("About this page and your data").click();
     await heading("About this page").waitFor();
     assert.match(await screenText(), /could not check whether this browser is applying its safety rules/);
@@ -592,6 +620,328 @@ async function check(engine, where, bigFiles) {
   }
 }
 
+// ---------------------------------------------------------------- bank sync
+
+// The made-up SimpleFIN (tests/phone_bank.py). Its login and its setup token are invented and work nowhere.
+const BANK = "https://beta-bridge.simplefin.org/";
+const BANK_PASSWORD = "made-up-password-9f3";
+const BANK_KEY = `https://made-up-user:${BANK_PASSWORD}@beta-bridge.simplefin.org/simplefin`;
+const BANK_TOKEN = Buffer.from(BANK + "simplefin/claim/MADE-UP-TOKEN-7c1").toString("base64");
+// A bank whose account, whose own name and whose message to its customer are all written as code.
+const CODE_ACCOUNT = `<img src=x onerror=alert(1)> "Checking" & <script>window.ran = 1</script>`;
+const CODE_BANK = "<b id=code-mark>Bank</b> & Sons";
+const CODE_MESSAGE = "<b>Sign in again</b> at Example Bank <img src=x onerror=alert(3)>";
+const CODED = { rename: { "Wells Fargo Checking 1234": CODE_ACCOUNT }, orgs: { "Capital One": CODE_BANK },
+  errlist: [{ code: "con.auth", msg: CODE_MESSAGE, conn_id: "c9" }],
+  extra: [{ id: "ACT-EUR", conn_id: "c0", name: "Holiday <i>Fund</i>", currency: "EUR", balance: "90.00", "balance-date": 1795000000, transactions: [] }] };
+
+const localDay = () => {
+  const d = new Date();
+  const two = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}`;
+};
+
+async function bankReset(where, how = {}) {
+  await fetch(where.bank + "/reset", { method: "POST", body: JSON.stringify(how) });
+}
+
+const bankAsked = async (where) => (await (await fetch(where.bank + "/asked")).json()).asked;
+
+// Every request the page makes to SimpleFIN's address is caught here and answered by the made-up bank, so the page
+// and its program run exactly as published. A request to any other address is left to the page's rules.
+async function standInForSimpleFin(context, where) {
+  await context.route(BANK + "**", async (route) => {
+    const request = route.request();
+    const cors = { "access-control-allow-origin": where.origin, "access-control-allow-headers": "authorization", "access-control-allow-methods": "GET, POST" };
+    if (request.method() === "OPTIONS") return route.fulfill({ status: 204, headers: cors });
+    const headers = request.headers();
+    const said = await (await fetch(where.bank, { method: "POST", body: JSON.stringify({ method: request.method(), address: request.url(),
+      authorization: headers.authorization || "", today: localDay(), headers: Object.keys(headers), body: (request.postDataBuffer() || Buffer.alloc(0)).length }) })).json();
+    if (said.down) return route.abort("internetdisconnected");
+    return route.fulfill({ status: said.status, headers: { ...cors, "content-type": "application/json" }, body: said.text });
+  });
+}
+
+// The files this page has saved on the phone, by name, and which of them hold the made-up key.
+async function savedFiles(page) {
+  const files = (await savedOnPhone(page)).filter((entry) => entry.text !== null);
+  return { names: files.map((entry) => entry.key).sort(), withKey: files.filter((entry) => entry.text.includes(BANK_PASSWORD)).map((entry) => entry.key).sort(),
+    note: JSON.parse((files.find((entry) => entry.key === "/keep/phone.json") || { text: "null" }).text) };
+}
+
+async function bank(engine, where) {
+  const device = playwright.devices[engine === "webkit" ? "iPhone 14" : "Pixel 7"];
+  const browser = await playwright[engine].launch({ headless: true,
+    ...(engine === "chromium" && process.env.FINANCE_BROWSER_CHANNEL ? { channel: process.env.FINANCE_BROWSER_CHANNEL } : {}) });
+  try {
+    const context = await browser.newContext({ ...device });
+    // Chrome's engine lets a test read the clipboard back. Safari's does not, so there the test keeps what the page hands over.
+    const realClipboard = engine === "chromium";
+    if (realClipboard) await context.grantPermissions(["clipboard-read", "clipboard-write"], { origin: where.origin });
+    else {
+      await context.addInitScript(() => {
+        window.handedOver = [];
+        const keep = async (text) => { window.handedOver.push(await text); };
+        navigator.clipboard.write = async (items) => { for (const item of items) await keep((await item.getType("text/plain")).text()); };
+        navigator.clipboard.writeText = (text) => keep(text);
+      });
+    }
+    const clipboard = (page) => (realClipboard ? page.evaluate(() => navigator.clipboard.readText()) : page.evaluate(() => window.handedOver.at(-1)));
+    await standInForSimpleFin(context, where);
+    const page = await context.newPage();
+    const errors = [];
+    const elsewhere = [];
+    let watching = true;
+    page.on("pageerror", (error) => errors.push("page error: " + error.message));
+    const ownCheck = (text) => text.includes("rules-check") || (text.includes("blob:") && /Content Security Policy/i.test(text));
+    page.on("console", (message) => { if (watching && message.type() === "error" && !ownCheck(message.text())) errors.push("console: " + message.text()); });
+    page.on("dialog", (dialog) => { errors.push("a dialog opened: " + dialog.message()); dialog.dismiss(); });
+    page.on("request", (request) => {
+      const url = request.url();
+      if (!url.startsWith(where.origin + "/") && !url.startsWith(BANK) && !url.startsWith("blob:") && !url.startsWith("data:")) elsewhere.push(url);
+    });
+    const button = (name) => page.getByRole("button", { name, exact: true });
+    const heading = (name) => page.getByRole("heading", { name, exact: true, level: 1 });
+    const home = button("Try the demo");
+    const screenText = async () => (await page.locator("#screen").innerText()).replace(/\s+/g, " ");
+    const screenHtml = () => page.locator("#screen").innerHTML();
+    const open = async (address = where.page) => { await page.goto(address); await home.waitFor({ timeout: SLOW }); };
+    const never = async (when) => {
+      // The key and the token are never part of a screen, and nothing a bank sent ever runs.
+      const html = await screenHtml();
+      for (const secret of [BANK_PASSWORD, "made-up-user", "MADE-UP-TOKEN", BANK_TOKEN]) assert.equal(html.includes(secret), false, `${when}: the screen holds ${secret}`);
+      assert.equal(await page.evaluate(() => [...document.querySelectorAll("#screen input")].some((box) => box.type === "password" && box.defaultValue !== "")), false);
+      assert.equal(await page.locator("#screen img, #screen script, #screen b, #screen #code-mark").count(), 0, `${when}: something a bank sent became part of the page`);
+      assert.equal(await page.evaluate(() => window.ran), undefined, `${when}: something a bank sent ran`);
+    };
+
+    // ---- the connect screen: a box for a setup token, a box for a key that hides what is typed, both empty, Remember off
+    await bankReset(where, { shape: CODED });
+    await open();
+    await button("Connect my banks").click();
+    await heading("Connect my banks").waitFor();
+    const boxes = await page.evaluate(() => [...document.querySelectorAll("#screen input")].map((box) => [box.name, box.type, box.value, box.checked, box.autocomplete]));
+    assert.deepEqual(boxes, [["token", "text", "", false, "off"], ["remember", "checkbox", "on", false, ""],
+      ["username", "text", "SimpleFIN key", false, "username"], ["key", "password", "", false, "current-password"], ["remember", "checkbox", "on", false, ""]]);
+    assert.equal(await page.locator('#screen input[name="username"]').isVisible(), false, "the label a password manager files the key under is not shown");
+    assert.match(await screenText(), /It costs \$1\.50 a month, paid to SimpleFIN\./);
+    assert.match(await screenText(), /This page is not part of SimpleFIN or of any bank\./);
+    assert.deepEqual(await bankAsked(where), [], "looking at the screen asks SimpleFIN nothing");
+
+    // ---- nothing pasted, and something that is not a key: neither is sent anywhere
+    await button("Connect").click();
+    await page.getByText("Paste your SimpleFIN setup token first.", { exact: true }).waitFor();
+    await page.locator('input[name="key"]').fill("https://made-up-user:pw@simplefin.org.evil.example/simplefin");
+    await button("Connect with my key").click();
+    await page.getByText(/^That isn't a SimpleFIN key\./).waitFor();
+    assert.equal(await page.locator('input[name="key"]').inputValue(), "", "the box is empty again");
+    assert.deepEqual(await bankAsked(where), []);
+
+    // ---- SimpleFIN cannot be reached: one try, no second one, and the page says so
+    await bankReset(where, { down: true });
+    watching = false;   // the browser logs the failed request
+    await page.locator('input[name="token"]').fill(BANK_TOKEN);
+    await button("Connect").click();
+    await page.getByText("Couldn't reach SimpleFIN. Check your internet connection and try again.", { exact: true }).waitFor({ timeout: SLOW });
+    assert.deepEqual((await bankAsked(where)).map((asked) => asked.method), ["POST"], "a setup token is tried once and never again by itself");
+    assert.equal(await heading("Connect my banks").isVisible(), true);
+    assert.deepEqual((await savedFiles(page)).withKey, []);
+    watching = true;
+
+    // ---- a setup token, with Remember left off: the key arrives, the phone holds it, and the accounts are listed
+    await bankReset(where, { shape: CODED });
+    await page.locator('input[name="token"]').fill(BANK_TOKEN);
+    await button("Connect").click();
+    await heading("Your accounts").waitFor({ timeout: SLOW });
+    await never("the accounts screen");
+    let saved = await savedFiles(page);
+    assert.deepEqual(saved.names, ["/keep/hold/simplefin_access", "/keep/phone.json"], "with Remember off, only the held key is saved besides the page's note");
+    assert.deepEqual(saved.withKey, ["/keep/hold/simplefin_access"]);
+    assert.deepEqual(saved.note.asked, { day: localDay(), n: 3 }, "the page counts what it asks SimpleFIN: one try that failed, the token, the accounts");
+    let text = await screenText();
+    assert.match(text, /This phone is holding it for now, so that a reload cannot lose it\./);
+    assert.equal(text.includes(`SimpleFIN says ${CODE_MESSAGE}`), true, "what SimpleFIN says is shown as plain words");
+    assert.equal(text.includes(`Wells Fargo ${CODE_ACCOUNT}`), true, "an account name written as code is shown as plain words");
+    assert.equal(text.includes(`${CODE_BANK} Capital One Card 4821`), true);
+    assert.match(text, /Holiday <i>Fund<\/i> is in EUR\. Only US dollar accounts can be read, so it is left out\./);
+    const guesses = await page.locator('#screen select').evaluateAll((all) => all.map((select) => [select.name, select.value]));
+    assert.deepEqual(guesses, [["type:0", "bank"], ["type:1", "credit"], ["type:2", "credit"], ["type:3", "credit"], ["type:4", "credit"],
+      ["type:5", "credit"], ["type:6", "credit"], ["type:7", "brokerage"]], "each account's kind is guessed from its name");
+
+    // ---- a reload before anything was decided: the held key is found again, and the token is not needed twice
+    await open();
+    await button("My money").click();
+    await heading("Your accounts").waitFor({ timeout: SLOW });
+    assert.equal((await bankAsked(where)).filter((asked) => asked.method === "POST").length, 1, "the token was traded once");
+
+    // ---- copy the key: it goes from the program to the clipboard, and never onto the screen
+    await button("Copy my key").click();
+    await button("Copied. Paste it somewhere safe.").waitFor();
+    assert.equal(await clipboard(page), BANK_KEY, "the clipboard holds the key");
+    await never("after copying");
+
+    // ---- say what each account is, leave one out, and read them
+    await page.locator('select[name="type:6"]').selectOption("skip");
+    await button("Read these accounts").click();
+    await heading("My money").waitFor({ timeout: SLOW });
+    await never("the money screen");
+    text = await screenText();
+    const counted = /7 accounts, (\d+) transactions, /.exec(text);
+    assert.ok(counted && Number(counted[1]) > 150, "the made-up bank's last months are read: " + text.slice(0, 200));
+    assert.equal(text.includes(`${counted[1]} new transactions.`), true);
+    assert.match(text, /\$1,750\.00 bank account · available/);
+    assert.match(text, /\$250\.00 credit card · owed/);
+    assert.match(text, /Fidelity Brokerage \$6,140\.00 investment account · worth/);
+    assert.match(text, /Subscriptions found \$\d+ a month/);
+    assert.equal(text.includes("Apple Card $"), false, "an account left out is not read");
+    assert.doesNotMatch(text, /these files|CSV|export/, "nobody picked a file, so nothing speaks of one");
+    const widths = await page.evaluate(() => [...document.querySelectorAll("#screen .bar")].map((bar) => bar.style.width));
+    assert.equal(widths.length > 3 && widths.every((width) => /^\d+(\.\d+)?%$/.test(width)), true);
+
+    // ---- what went to SimpleFIN: the token alone, then the login as a header on three requests, and nothing else
+    let asked = await bankAsked(where);
+    assert.deepEqual(asked.map((one) => [one.method, one.login, one.body]),
+      [["POST", "none", 0], ["GET", "right", 0], ["GET", "right", 0], ["GET", "right", 0], ["GET", "right", 0]],
+      "one token, the accounts (twice: once more after the reload), and two stretches of history");
+    for (const one of asked) {
+      assert.equal(one.address.startsWith(BANK + "simplefin/"), true);
+      assert.doesNotMatch(one.address, /made-up-(user|password)/, "the login is never part of an address");
+      for (const header of ["cookie", "referer", "content-type"]) assert.equal(one.headers.includes(header), false, `no ${header} goes to SimpleFIN`);
+      assert.equal(one.headers.includes("authorization"), one.method === "GET");
+    }
+    assert.equal(asked[1].address.includes("balances-only=1"), true, "listing the accounts asks for no transactions");
+
+    // ---- with Remember off, the history is in the page's memory: the phone still holds only the key
+    saved = await savedFiles(page);
+    assert.deepEqual(saved.names, ["/keep/hold/simplefin_access", "/keep/phone.json"]);
+
+    // ---- a second sync straight away asks SimpleFIN nothing
+    await button("Sync now").click();
+    await page.getByText(/^Synced a few minutes ago\./).waitFor({ timeout: SLOW });
+    assert.equal((await bankAsked(where)).length, asked.length);
+
+    // ---- "I saved it myself": the phone stops holding the key, and a reload then finds nothing
+    await button("I saved it myself. Stop holding it.").click();
+    await page.getByText("This phone no longer holds your key. It stays in this page's memory until you close the page.", { exact: true }).waitFor();
+    saved = await savedFiles(page);
+    assert.deepEqual(saved.names, ["/keep/phone.json"], "nothing of bank sync is saved on the phone");
+    assert.deepEqual(saved.withKey, []);
+    await open();
+    assert.equal(await button("Connect my banks").count(), 1, "after a reload the page has no key and no history");
+
+    // ---- "Been here before": the key itself, with Remember switched on
+    await bankReset(where);
+    await button("Connect my banks").click();
+    await heading("Connect my banks").waitFor();
+    assert.deepEqual(await page.locator("#screen input").evaluateAll((all) => all.map((box) => box.name)),
+      ["username", "key", "remember", "token", "remember"], "someone who has been here before finds the box for their key first");
+    await page.locator('input[name="key"]').fill(BANK_KEY);
+    await page.locator('form:has(input[name="key"]) input[name="remember"]').check();
+    await button("Connect with my key").click();
+    await heading("Your accounts").waitFor({ timeout: SLOW });
+    assert.doesNotMatch(await screenText(), /Save your key/, "its owner has said where the key lives");
+    await button("Read these accounts").click();
+    await heading("My money").waitFor({ timeout: SLOW });
+    asked = await bankAsked(where);
+    assert.deepEqual(asked.map((one) => one.method), ["GET", "GET", "GET"], "a key is not traded: no token request is made");
+    saved = await savedFiles(page);
+    assert.deepEqual(saved.names, ["/keep/bank/config/accounts.json", "/keep/bank/config/balances.json", "/keep/bank/config/cards.json",
+      "/keep/bank/config/simplefin_map.json", "/keep/bank/data/finances.db", "/keep/bank/data/simplefin_access",
+      "/keep/bank/data/simplefin_accounts.json", "/keep/phone.json"],
+      "with Remember on, the key, the accounts and the history are saved on the phone, and nothing else is");
+    assert.deepEqual(saved.withKey, ["/keep/bank/data/simplefin_access"], "the key is in its own file and nowhere else");
+
+    // ---- closed and opened again: it is all still there, and showing it asks SimpleFIN nothing
+    await open();
+    await button("My money").click();
+    await heading("My money").waitFor({ timeout: SLOW });
+    assert.match(await screenText(), /8 accounts, \d+ transactions, /);
+    assert.match(await screenText(), /Subscriptions found \$\d+ a month/);
+    assert.equal((await bankAsked(where)).length, asked.length);
+    await never("a later visit");
+
+    // ---- stop remembering, forget the key, erase everything
+    await button("Key and data").click();
+    await heading("Key and data").waitFor();
+    assert.match(await screenText(), /Saved on this phone, together with your bank history\./);
+    await button("Stop remembering on this phone").click();
+    await page.getByText(/^Your key and your bank history are off this phone\./).waitFor({ timeout: SLOW });
+    assert.deepEqual((await savedFiles(page)).names, ["/keep/phone.json"]);
+    await button("Remember on this phone").click();
+    await page.getByText(/^Your key and your bank history are now saved on this phone\./).waitFor({ timeout: SLOW });
+    assert.deepEqual((await savedFiles(page)).withKey, ["/keep/bank/data/simplefin_access"]);
+    await button("Forget the key on this phone").click();
+    await page.getByText(/^The key is forgotten on this phone\./).waitFor({ timeout: SLOW });
+    saved = await savedFiles(page);
+    assert.deepEqual(saved.withKey, [], "no copy of the key is left on the phone");
+    assert.equal(saved.names.includes("/keep/bank/data/finances.db"), true, "forgetting the key keeps the history");
+    await button("Erase everything…").click();
+    await heading("Erase everything?").waitFor();
+    await button("Erase everything").click();
+    await page.getByText("Everything this page had saved on this phone is erased.", { exact: true }).waitFor({ timeout: SLOW });
+    assert.deepEqual((await savedFiles(page)).names, [], "erasing leaves nothing of this page's on the phone");
+    assert.equal(await button("Connect my banks").count(), 1);
+
+    // ---- the phone refuses a save: the page says so, calls nothing saved that is not, and the held key is still found
+    await bankReset(where);
+    await button("Connect my banks").click();
+    await heading("Connect my banks").waitFor();
+    await page.locator('input[name="token"]').fill(BANK_TOKEN);
+    await button("Connect").click();
+    await heading("Your accounts").waitFor({ timeout: SLOW });
+    await page.workers()[0].evaluate(() => { IDBDatabase.prototype.transaction = () => { throw new Error("this phone will not save"); }; });
+    await button("Remember on this phone").click();
+    await heading("Key and data").waitFor({ timeout: SLOW });
+    text = await screenText();
+    assert.match(text, /This phone did not save that change, so it may be gone after a reload\./);
+    assert.match(text, /It was meant to be saved on this phone, but the phone did not take the last save\. Copy the key somewhere safe/);
+    assert.doesNotMatch(text, /are now saved on this phone|Saved on this phone, together/, "what was not saved is not called saved");
+    saved = await savedFiles(page);
+    assert.deepEqual(saved.names, ["/keep/hold/simplefin_access", "/keep/phone.json"], "the phone has what it had before: the held key");
+    await open();
+    await button("My money").click();
+    await heading("Your accounts").waitFor({ timeout: SLOW });
+    assert.match(await screenText(), /This phone is holding it for now, so that a reload cannot lose it\./, "so a reload still finds the key");
+    assert.equal((await bankAsked(where)).filter((one) => one.method === "POST").length, 1);
+    await button("I saved it myself. Stop holding it.").click();
+    await heading("Key and data").waitFor();
+    await button("Erase everything…").click();
+    await heading("Erase everything?").waitFor();
+    await button("Erase everything").click();
+    await page.getByText("Everything this page had saved on this phone is erased.", { exact: true }).waitFor({ timeout: SLOW });
+    assert.deepEqual((await savedFiles(page)).names, []);
+
+    // ---- nothing was kept anywhere else, nothing went anywhere else, and the trap server heard nothing
+    assert.equal(await page.evaluate(() => localStorage.length + sessionStorage.length), 0);
+    assert.equal(await page.evaluate(() => document.cookie), "");
+    assert.deepEqual(errors, [], "the page must not log errors");
+    assert.deepEqual(elsewhere, [], "every request goes to the page's own address or to SimpleFIN's");
+    watching = false;
+    await trapSeen(where, true);
+    await knock(page, where.trap);
+    assert.deepEqual(await trapSeen(where), [], "with bank sync in the page's rules, they still stop every request to another server");
+
+    // ---- where the browser is not applying the page's rules, nothing is sent to SimpleFIN, whatever the program is asked
+    await bankReset(where);
+    await open(where.open);
+    assert.equal(await button("Connect my banks").count(), 0);
+    await page.workers()[0].evaluate(({ token, key }) => {
+      // Past the screen, straight to the program: the two commands that would ask SimpleFIN for something.
+      self.onmessage({ data: { id: 900001, cmd: "connect", args: { token } } });
+      self.onmessage({ data: { id: 900002, cmd: "connect", args: { key, remember: "on" } } });
+      self.onmessage({ data: { id: 900003, cmd: "accounts", args: {} } });
+      self.onmessage({ data: { id: 900004, cmd: "sync", args: {} } });
+    }, { token: BANK_TOKEN, key: BANK_KEY });
+    await page.waitForTimeout(2500);
+    assert.deepEqual(await bankAsked(where), [], "no request reaches SimpleFIN from a page whose rules are not on");
+    assert.deepEqual((await savedFiles(page)).withKey, [], "and no key is kept there");
+
+    console.log(`${engine}: bank sync passed.`);
+  } finally {
+    await browser.close();
+  }
+}
+
 async function run() {
   const fixture = await startFixture();
   // Three files that are each under the page's limit for one file, and over its limit together.
@@ -599,10 +949,20 @@ async function run() {
   const bigFiles = [1, 2, 3].map((n) => path.join(bigFolder, `big-${n}.csv`));
   try {
     for (const file of bigFiles) fs.writeFileSync(file, Buffer.alloc(14_000_000, "a"));
-    for (const engine of ENGINES) await check(engine, fixture.where, bigFiles);
-    console.log("Phone page passed in " + ENGINES.join(" and ") + ": start, demo, own files, hostile files, hostile screens, "
-      + "a look that never ends, Back, saving, the page's rules against a trap server (with a control), framing, "
-      + "and a browser that cannot run it.");
+    const parts = (process.env.FINANCE_PHONE_PARTS || "page,bank").split(",");
+    for (const engine of ENGINES) {
+      if (parts.includes("page")) await check(engine, fixture.where, bigFiles);
+      if (parts.includes("bank")) await bank(engine, fixture.where);
+    }
+    const covered = [];
+    if (parts.includes("page")) {
+      covered.push("start, demo, own files, hostile files, hostile screens, a look that never ends, Back, saving, the page's rules "
+        + "against a trap server (with a control), framing, and a browser that cannot run it");
+    }
+    if (parts.includes("bank")) {
+      covered.push("bank sync against a made-up SimpleFIN (token, key, accounts, sync, what is saved on the phone, forgetting and erasing)");
+    }
+    console.log("Phone page passed in " + ENGINES.join(" and ") + ": " + covered.join("; ") + ".");
   } finally {
     fs.rmSync(bigFolder, { recursive: true, force: true });
     await fixture.stop();

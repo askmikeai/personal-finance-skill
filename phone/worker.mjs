@@ -25,9 +25,15 @@ async function answer({ id, cmd, args = {}, files = null }) {
     if (files) args.files = engine.putFiles(files);
     if (cmd === "start") Object.assign(args, { protected: protectedHere, can_save: engine.canSave, today: today() });
     out = engine.call(cmd, args);
-    if (out.save) out.saved = await engine.save();
+    if (out.save) {
+      out.saved = await engine.save();
+      // The phone was asked to keep a change and did not. Whatever that screen says about saving is not true, so
+      // the program is asked for the screen that says so, and that one is shown.
+      if (!out.saved && engine.canSave) out = { links: out.links, ...engine.call("not_saved", { during: cmd }), saved: false };
+    }
   } catch {
-    out = { ok: false, error: "Something went wrong on this page. Nothing was changed. Reload the page and try again." };
+    // Said without a word on what was or was not changed: by here the page cannot know.
+    out = { ok: false, error: "Something went wrong on this page. Reload the page and try again." };
   }
   postMessage({ id, ...out });
 }

@@ -13,8 +13,14 @@ background:var(--series-1);color:#fff;font:inherit;font-weight:650;cursor:pointe
 .notice{margin-top:14px;padding:12px 14px;border-radius:12px;background:var(--wash);border:1px solid var(--border);font-weight:600}
 .field{display:block;margin-top:12px;font-size:15px}
 .field>span{display:block;margin-bottom:4px;color:var(--text-secondary)}
-.field input[type=file],.field select{display:block;width:100%;min-height:44px;padding:8px 10px;border-radius:10px;
-border:1px solid var(--border);background:var(--page);color:var(--text-primary);font:inherit}
+.field input[type=file],.field input[type=text],.field input[type=password],.field select{display:block;width:100%;
+min-height:44px;padding:8px 10px;border-radius:10px;border:1px solid var(--border);background:var(--page);
+color:var(--text-primary);font:inherit}
+.aside{display:none}
+.card form+.address,.card .note-list+.address{margin-top:12px}
+.card form+.small{margin-top:10px}
+.card+p.small{margin-top:14px}
+.foot .linklike{display:block;margin:0 auto}
 .check{display:flex;align-items:center;gap:10px;margin-top:14px;min-height:44px}
 .check input{width:22px;height:22px;flex:none}
 fieldset{margin:14px 0 0;padding:4px 12px 12px;border:1px solid var(--grid);border-radius:12px;min-width:0}

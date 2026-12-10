@@ -36,7 +36,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 PHONE = ROOT / "phone"
 LOCK = PHONE / "pyodide.lock.json"
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 TEST = True       # shows "Test version" on the page. It comes off when the page is launched.
 STAMP = (2020, 1, 1, 0, 0, 0)   # one fixed date for every file in finlib.zip, so a rebuild changes nothing
 PAGE_FILES = ("index.html", "app.js", "worker.mjs", "engine.mjs", "screen.mjs")
@@ -47,13 +47,13 @@ ORIGIN_RULE = re.compile(rf"(https)://({_NAME}(?:\.{_NAME})*)(?::([0-9]{{1,5}}))
 REPO_RULE = re.compile(r"https://[A-Za-z0-9.-]+(?:/[A-Za-z0-9._~-]+)*/?")
 
 # What the page may do, enforced by the browser. Nothing is allowed unless a line here allows it:
-# scripts and styles only from the page's own address, and requests only to that address.
+# scripts and styles only from the page's own address, and requests only to that address and to SimpleFIN.
 # The worker that runs Python is started from a blob (phone/app.js), which is the only thing worker-src allows.
 POLICY = ("default-src 'none'; script-src {origin} 'wasm-unsafe-eval'; worker-src blob:; "
-          "connect-src {connect}; style-src {origin}; img-src {origin} data:; "
+          "connect-src {origin} {bank}; style-src {origin}; img-src {origin} data:; "
           "manifest-src {origin}; form-action 'none'; base-uri 'none'")
-# Bank sync is not in this version of the page, so its rules do not let it reach SimpleFIN either. Only the test
-# that proves a browser can talk to SimpleFIN (tests/phone_live/) is built with this added.
+# The one outside service the page may talk to: SimpleFIN, which bank sync asks for balances and transactions.
+# The program holds itself to the same addresses (finlib/simplefin.py, finlib/browser_http.py).
 BANK = "https://*.simplefin.org"
 
 NOTICE = """Money Check, the phone page of the personal finance skill.
@@ -77,9 +77,8 @@ def check_origin(origin: str) -> str:
     return origin.lower()
 
 
-def policy(origin: str, *, bank: bool = False) -> str:
-    origin = check_origin(origin)
-    return POLICY.format(origin=origin, connect=f"{origin} {BANK}" if bank else origin)
+def policy(origin: str) -> str:
+    return POLICY.format(origin=check_origin(origin), bank=BANK)
 
 
 def _lf(data: bytes) -> bytes:
