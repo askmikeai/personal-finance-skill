@@ -58,19 +58,40 @@ after(() => {
   if (folder) rmSync(folder, { recursive: true, force: true });
 });
 
-// The same commands in ordinary Python, on this computer.
+// The same commands in ordinary Python, on this computer. A command may bring picked files: their text, in order.
 function onComputer(commands) {
   const script = `
-import json, sys, tempfile
+import json, shutil, sys, tempfile
 from pathlib import Path
 sys.path.insert(0, ${JSON.stringify(root)})
 from finlib import phone
 scratch = Path(tempfile.mkdtemp())
 app = phone.Phone(scratch / "keep", scratch / "session", build={"repo": "https://github.com/example/money"})
-print(json.dumps([app.handle(cmd, args) for cmd, args in json.loads(sys.argv[1])]))
+out = []
+for cmd, args, *picked in json.loads(sys.argv[1]):
+    for n, text in enumerate(picked[0] if picked else []):
+        app.incoming.mkdir(parents=True, exist_ok=True)
+        (app.incoming / str(n)).write_bytes(text.encode("utf-8"))
+    out.append(app.handle(cmd, args))
+shutil.rmtree(scratch, ignore_errors=True)
+print(json.dumps(out))
 `;
   return JSON.parse(execFileSync(python, ["-c", script, JSON.stringify(commands)], { cwd: root, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }));
 }
+
+// And here, inside Pyodide.
+function onPhone([cmd, args, picked = []]) {
+  picked.forEach((text, n) => {
+    pyodide.FS.mkdirTree("/session/incoming");
+    pyodide.FS.writeFile(`/session/incoming/${n}`, new TextEncoder().encode(text));
+  });
+  return JSON.parse(run(`app.handle_json(${JSON.stringify(cmd)}, ${JSON.stringify(JSON.stringify(args))})`));
+}
+
+const months = [5, 6, 7, 8, 9, 10, 11].map((m) => String(m).padStart(2, "0"));
+const CARD = "Date,Description,Amount\n" + months.map((m) => `2026-${m}-03,STREAMBOX MONTHLY,-13.49\n2026-${m}-17,CORNER GROCERY,-${30 + Number(m)}.25\n`).join("");
+const BANK = "Date,Description,Amount,Balance\n" + months.map((m) => `2026-${m}-01,ACME STUDIO PAYROLL,2100.00,\n2026-${m}-05,PAPERTRAIL NOTES,-12.62,\n`).join("");
+const listed = (folder) => pyodide.FS.readdir(folder).filter((name) => name !== "." && name !== "..");
 
 test("the whole program loads inside Pyodide", () => {
   const loaded = JSON.parse(run(`
@@ -84,15 +105,34 @@ json.dumps(sorted(m.name for m in pkgutil.iter_modules(finlib.__path__) if impor
 });
 
 test("the phone gives the same screens as a computer, to the byte", () => {
-  const commands = [["start", { protected: true, can_save: true, today: TODAY }], ["home", {}], ["demo", {}], ["computer", {}], ["about", {}]];
-  const here = commands.map(([cmd, args]) => JSON.parse(run(`app.handle_json(${JSON.stringify(cmd)}, ${JSON.stringify(JSON.stringify(args))})`)));
+  // Every kind of screen this version has: the first one, the demo, the two fixed ones, a look at picked files, the
+  // same files read another way, forgetting them, a file that is not a bank file, and a rules file picked alone.
+  const commands = [
+    ["start", { protected: true, can_save: true, today: TODAY }], ["home", {}], ["demo", {}], ["computer", {}], ["about", {}],
+    ["look", { files: [{ slot: 0, name: "card.csv" }, { slot: 1, name: "<b>bank & co.csv" }] }, [CARD, BANK]],
+    ["look_again", { "kind:0": "credit", "sign:1": "positive", separate: "on" }],
+    ["about", { ready_ms: 1234, look_ms: 567 }],
+    ["forget", {}],
+    ["look_again", {}],
+    ["look", { files: [{ slot: 0, name: "notes.csv" }] }, ["just some words\nand some more of them\n"]],
+    ["look", { files: [{ slot: 0, name: "rules.json" }] }, ['{"rules": []}']],
+    ["look", { files: [] }],
+  ];
+  const here = commands.map(onPhone);
   const there = onComputer(commands);
   for (const [n, [cmd]] of commands.entries()) {
     assert.equal(here[n].ok, true, cmd);
-    assert.equal(sha(here[n].html), sha(there[n].html), `${cmd}: the screen made inside Pyodide differs from the one made by ordinary Python`);
+    assert.equal(there[n].ok, true, cmd);
+    assert.equal(sha(here[n].html), sha(there[n].html), `${cmd} (step ${n + 1}): the screen made inside Pyodide differs from the one made by ordinary Python`);
   }
   assert.match(here[2].html, /class="figure">\$222 /);
   assert.match(here[2].html, /17 subscriptions: \$221\.87 a month/);
+  assert.match(here[5].html, /A quick look at your money/);
+  assert.match(here[5].html, /&lt;b&gt;bank &amp; co\.csv/);
+  assert.match(here[8].html, /Those files are forgotten\./);
+  assert.match(here[10].html, /These files could not be read/);
+  assert.match(here[11].html, /Those files did not load/);
+  assert.deepEqual(listed("/session"), [], "and nothing of the files is left in the page's memory");
 });
 
 test("picked files are read from the page's memory", () => {
@@ -107,6 +147,35 @@ test("picked files are read from the page's memory", () => {
   assert.doesNotMatch(out.html, /<b>card/);
   assert.equal(JSON.parse(run(`app.handle_json("forget", "{}")`)).ok, true);
   assert.deepEqual(pyodide.FS.readdir("/session").filter((name) => !name.startsWith(".")), []);
+});
+
+test("a file with a very long name is read, and is gone when the page says it is forgotten", () => {
+  // The folders in a page's memory take a name over 255 bytes and then list it cut short, so nothing can find it
+  // again to delete it. Letters outside English are two to four bytes each, so such a name need not look long.
+  const names = ["\u6f22".repeat(83) + ".csv", "\u6f22".repeat(100) + ".csv", "\u{1d518}".repeat(116) + ".csv", "a".repeat(300) + ".csv", "\u00e9".repeat(200)];
+  const before = listed("/tmp");
+  const out = onPhone(["look", { files: names.map((name, slot) => ({ slot, name })) }, names.map(() => CARD)]);
+  assert.equal(out.ok, true, run("app.last_error"));
+  assert.match(out.html, /A quick look at your money/);
+  for (const name of listed("/session/files")) assert.equal(new TextEncoder().encode(name).length <= 190, true, "kept under a name the page can list: " + name.length);
+  assert.equal(listed("/session/files").length, names.length);
+  assert.deepEqual(listed("/session").sort(), ["files"], "the look's own copies are gone as soon as it is done");
+  const forgot = onPhone(["forget", {}]);
+  assert.match(forgot.html, /Those files are forgotten\./);
+  assert.deepEqual(listed("/session"), []);
+  assert.deepEqual(listed("/tmp"), before, "and no copy was made anywhere else");
+
+  // And if a name the page cannot list ever did get in, it says the files are still there. It does not say they are gone.
+  const stuck = "/session/files/" + "a".repeat(300) + ".csv";
+  pyodide.FS.mkdirTree("/session/files");
+  pyodide.FS.writeFile(stuck, "Date,Description,Amount\n");
+  const honest = onPhone(["forget", {}]);
+  assert.equal(honest.ok, true);
+  assert.doesNotMatch(honest.html, /forgotten/);
+  assert.match(honest.html, /could not be cleared from this page&#x27;s memory\. Close this page, or reload it, and they are gone\./);
+  pyodide.FS.unlink(stuck);    // by its whole name, which is the one way left to reach it
+  pyodide.FS.rmdir("/session/files");
+  assert.match(onPhone(["forget", {}]).html, /Those files are forgotten\./);
 });
 
 test("a visit is counted in the folder the phone keeps", () => {

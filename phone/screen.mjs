@@ -77,23 +77,34 @@ const VALUES = new Map(Object.entries({
 }));
 
 // What a tag has to carry. A link always opens apart from this page and tells the other site nothing about it,
-// and a box to type in is never one of this page's.
+// a box to type in is never one of this page's, and a form always names the command it is for: the page sends
+// a form to the program itself, and the browser is never left to send one anywhere.
 const NEEDED = new Map(Object.entries({
   a: ["href", "rel", "target"],
   button: ["type"],
+  form: ["data-cmd"],
   input: ["type"],
 }));
 
+// A form answers to the names of the boxes inside it before its own: with a box named "attributes" in it,
+// form.attributes is that box. So nothing is asked of a piece of a screen by name. These are the browser's own
+// readers, taken once, which no screen can stand in for.
+const reader = (kind, name) => Object.getOwnPropertyDescriptor(kind.prototype, name).get;
+const tagOf = reader(Element, "localName");
+const kindOf = reader(Element, "namespaceURI");
+const typeOf = reader(Node, "nodeType");
+const { getAttributeNames, getAttribute, hasAttribute } = Element.prototype;
+
 function known(element, links) {
-  const tag = element.localName;
-  const attributes = element.namespaceURI === HTML ? RULES.get(tag) : undefined;
+  const tag = tagOf.call(element);
+  const attributes = kindOf.call(element) === HTML ? RULES.get(tag) : undefined;
   if (!attributes) return false;
-  for (const { name, value } of element.attributes) {
+  for (const name of getAttributeNames.call(element)) {
     if (!attributes.has(name)) return false;
     const rule = VALUES.get(`${tag}.${name}`);
-    if (rule && !rule(value, links)) return false;
+    if (rule && !rule(getAttribute.call(element, name), links)) return false;
   }
-  return (NEEDED.get(tag) || []).every((name) => element.hasAttribute(name));
+  return (NEEDED.get(tag) || []).every((name) => hasAttribute.call(element, name));
 }
 
 // The screen as nodes ready to be shown, or null when it holds anything no screen of this page uses.
@@ -101,12 +112,17 @@ function known(element, links) {
 // Nothing in it is loaded, run or followed while it is being read: a template's contents are kept apart from the page.
 export function screenFrom(html, links = new Set()) {
   if (typeof html !== "string" || !(links instanceof Set)) return null;
-  const template = document.createElement("template");
-  template.innerHTML = html;
-  const walker = document.createTreeWalker(template.content, NodeFilter.SHOW_ALL);
-  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-    if (node.nodeType === Node.TEXT_NODE) continue;
-    if (node.nodeType !== Node.ELEMENT_NODE || !known(node, links)) return null;
+  try {
+    const template = document.createElement("template");
+    template.innerHTML = html;
+    const walker = document.createTreeWalker(template.content, NodeFilter.SHOW_ALL);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const type = typeOf.call(node);
+      if (type === Node.TEXT_NODE) continue;
+      if (type !== Node.ELEMENT_NODE || !known(node, links)) return null;
+    }
+    return template.content;
+  } catch {
+    return null;   // a screen this could not read through is not shown either
   }
-  return template.content;
 }

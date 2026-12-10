@@ -16,7 +16,8 @@ The phone page runs this program inside a phone's browser, so checking your mone
 
 The same sources and the same options give the same bytes on any computer: the order, dates, line endings and
 file attributes written here are fixed, and nothing is compressed. build.json also names the commit that was
-built, with "-changed" after it when the folder was not exactly that commit.
+built, with "-changed" after it when the folder was not exactly that commit. That is found by comparing every
+file that goes into the page with the commit's own copy of it, not by asking git whether anything changed.
 """
 from __future__ import annotations
 
@@ -24,6 +25,7 @@ import argparse
 import hashlib
 import io
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -123,17 +125,64 @@ def _styles() -> bytes:
     return (look_page.CSS.strip() + "\n" + own).encode("utf-8")
 
 
+def _git(*args: str) -> subprocess.CompletedProcess:
+    """git, asked about the checkout this file is in and no other, whatever GIT_DIR and the like say."""
+    env = {name: value for name, value in os.environ.items() if not name.startswith("GIT_")}
+    return subprocess.run(["git", *args], cwd=ROOT, capture_output=True, timeout=60, env=env)
+
+
+def sources() -> dict[str, Path]:
+    """Every file of this repository that goes into the page, or decides what does: {its path in the repository: where it is}."""
+    paths = [PHONE / name for name in (*PAGE_FILES, "style.css", LOCK.name, "build.py")] + sorted((ROOT / "finlib").glob("*.py"))
+    return {path.relative_to(ROOT).as_posix(): path for path in paths}
+
+
+def _differences() -> list[str] | None:
+    """How the files that go into the page differ from the commit checked out here. [] when each is, byte for byte,
+    the commit's own file. None when that cannot be told.
+
+    This reads the files and the commit themselves. `git status` is asked too (_commit), but it can be told to
+    overlook a file: one named in .git/info/exclude, or one marked "assume unchanged"."""
+    listed = _git("ls-tree", "-r", "-z", "HEAD", "--", "finlib", "phone")
+    if listed.returncode != 0:
+        return None
+    committed = {}
+    for entry in listed.stdout.split(b"\0"):
+        if entry:
+            about, _, name = entry.partition(b"\t")
+            committed[name.decode("utf-8", "surrogateescape")] = about.split(b" ")[-1].decode("ascii")
+    mine = sources()
+    found = [f"{name} is in the commit and not in this folder" for name in sorted(committed)
+             if re.fullmatch(r"finlib/[^/]+\.py", name) and name not in mine]
+    for name, path in mine.items():
+        if name not in committed:
+            found.append(f"{name} is not in the commit")
+            continue
+        try:
+            data = _lf(path.read_bytes())
+        except OSError:
+            found.append(f"{name} cannot be read")
+            continue
+        # git's own name for a file's contents: a hash of its length and its bytes (sha256 in newer repositories)
+        hashed = hashlib.new("sha1" if len(committed[name]) == 40 else "sha256", b"blob %d\0" % len(data) + data).hexdigest()
+        if path.is_symlink() or hashed != committed[name]:
+            found.append(f"{name} is not as it is in the commit")
+    return found
+
+
 def _commit() -> str:
     """The commit being built, when this is a git checkout, with "-changed" after it when the checkout is not
     exactly that commit: a file was changed, or one is there that git does not know. This build would ship a new
-    file in finlib/ like any other, so one of those counts too."""
+    file in finlib/ like any other, so one of those counts too. What goes into the page is compared with the
+    commit byte for byte (_differences), so a change git was told to overlook counts as well."""
     try:
-        head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True, text=True, timeout=20)
+        head = _git("rev-parse", "HEAD")
         if head.returncode != 0:
             return ""
-        dirty = subprocess.run(["git", "status", "--porcelain", "--untracked-files=all"], cwd=ROOT,
-                               capture_output=True, text=True, timeout=20)
-        return head.stdout.strip() + ("-changed" if dirty.returncode != 0 or dirty.stdout.strip() else "")
+        dirty = _git("status", "--porcelain", "--untracked-files=all")
+        differences = _differences()
+        changed = dirty.returncode != 0 or dirty.stdout.strip() or differences is None or differences
+        return head.stdout.decode("ascii", "replace").strip() + ("-changed" if changed else "")
     except (OSError, subprocess.SubprocessError):
         return ""
 
@@ -164,18 +213,27 @@ def files(origin: str, repo: str, commit: str, pyodide_dir: Path) -> tuple[str, 
 
 
 def _earlier_build(folder: Path) -> bool:
-    """Whether everything in the folder was written by an earlier build: build.json, and the files it lists."""
+    """Whether everything in the folder is what an earlier build wrote, unchanged since: build.json, and the files
+    it lists, each still the size and the fingerprint it lists for it."""
     try:
         listed = json.loads((folder / "build.json").read_text(encoding="utf-8"))["files"]
     except (OSError, ValueError, KeyError, TypeError):
         return False
-    if not isinstance(listed, dict):
+    if not isinstance(listed, dict) or "index.html" not in listed:
         return False
     for path in folder.rglob("*"):
         if path.is_symlink():
             return False    # a build never writes a link, and what a link points at is not this folder's to delete
-        if not path.is_dir() and path.relative_to(folder).as_posix() not in (*listed, "build.json"):
+        name = path.relative_to(folder).as_posix()
+        if path.is_dir() or name == "build.json":
+            continue
+        said = listed.get(name)
+        try:
+            data = path.read_bytes()
+        except OSError:
             return False
+        if not isinstance(said, dict) or said.get("bytes") != len(data) or said.get("sha256") != hashlib.sha256(data).hexdigest():
+            return False    # a file no build listed, or one changed since: someone's own, and not this script's to delete
     return True
 
 
@@ -219,8 +277,10 @@ def main() -> None:
     if args.exact:
         here = _commit()
         if not re.fullmatch(r"[0-9a-f]{40}", here) or commit != here:
+            why = _differences() or []
             sys.exit("Nothing was built. --exact needs a git checkout that is exactly one commit, with no file changed "
-                     f"and none added, and --commit (if given) naming that commit. This one is: {here or 'not a git checkout'}.")
+                     f"and none added, and --commit (if given) naming that commit. This one is: {here or 'not a git checkout'}."
+                     + (" " + "; ".join(why[:5]) + "." if why else ""))
     try:
         manifest = build(Path(args.out).expanduser(), args.origin, args.repo_url, commit, Path(args.pyodide).expanduser())
     except ValueError as exc:

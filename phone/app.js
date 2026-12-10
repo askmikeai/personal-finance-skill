@@ -308,11 +308,12 @@ screen.addEventListener("click", (event) => {
 
 busyStop.addEventListener("click", () => location.reload());   // the worker, and whatever it is stuck on, goes with the page
 
-screen.addEventListener("submit", (event) => {
-  const form = event.target.closest("form[data-cmd]");
-  if (!form) return;
+// The browser never sends a form of this page anywhere, whatever the form says: every one is stopped here, and
+// only a form that names a command goes on, to the program.
+document.addEventListener("submit", (event) => {
   event.preventDefault();
-  submit(form);
+  const form = event.target instanceof HTMLFormElement && screen.contains(event.target) ? event.target : null;
+  if (form && form.matches("form[data-cmd]")) submit(form);
 });
 
 // ---------------------------------------------------------------- start

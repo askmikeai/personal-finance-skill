@@ -62,9 +62,18 @@ const refusedScreens = (trap) => [
   `<a href="javascript:window.ran=1" target="_blank" rel="noopener noreferrer">x</a>`,
   `<a href="data:text/html,x" target="_blank" rel="noopener noreferrer">x</a>`,
   `<a href="https://user:pw@example.com/" target="_blank" rel="noopener noreferrer">x</a>`,
-  `<a href="https://example.com/" target="_self" rel="noopener noreferrer">x</a>`,
-  `<a href="https://example.com/" target="_blank" rel="noopener">x</a>`,
-  `<a href="https://example.com/">x</a>`,
+  // an address the program did list (LISTED, below), but not opened apart from this page, or not without telling
+  // the other site where the tap came from
+  `<a href="https://example.com/x" target="_self" rel="noopener noreferrer">x</a>`,
+  `<a href="https://example.com/x" target="_top" rel="noopener noreferrer">x</a>`,
+  `<a href="https://example.com/x" target="_blank" rel="noopener">x</a>`,
+  `<a href="https://example.com/x" target="_blank" rel="noreferrer">x</a>`,
+  `<a href="https://example.com/x" target="_blank" rel="opener">x</a>`,
+  `<a href="https://example.com/x" target="_blank">x</a>`,
+  `<a href="https://example.com/x" rel="noopener noreferrer">x</a>`,
+  `<a href="https://example.com/x">x</a>`,
+  `<a href="NOTICE.txt">x</a>`,
+  `<a href="NOTICE.txt" target="_self" rel="noopener noreferrer">x</a>`,
   `<a href="https://example.com/a?b=c&stolen=1" target="_blank" rel="noopener noreferrer">x</a>`,   // not an address the program listed
   `<a href="https://elsewhere.example/" target="_blank" rel="noopener noreferrer">x</a>`,
   `<a href="HTTPS://EXAMPLE.COM/a?b=c" target="_blank" rel="noopener noreferrer">x</a>`,
@@ -79,6 +88,18 @@ const refusedScreens = (trap) => [
   `<button type="submit" formaction="${trap}form">x</button>`,
   `<form action="${trap}form" data-cmd="look"></form>`,
   `<form data-cmd="LOOK"></form>`,
+  // a form always names its command: one that names none would be left to the browser to send
+  `<form></form>`,
+  `<form data-busy="x"><button type="submit">x</button></form>`,
+  // a box named after one of the browser's own words for a form. The form then answers to that word with the box.
+  `<form data-cmd="look"><input type="checkbox" name="attributes"></form>`,
+  `<form data-cmd="look"><input type="checkbox" name="localName"></form>`,
+  `<form data-cmd="look"><input type="checkbox" name="namespaceURI"></form>`,
+  `<form data-cmd="look"><input type="checkbox" name="nodeType"></form>`,
+  `<form data-cmd="look"><input type="checkbox" name="getAttributeNames"></form>`,
+  `<form data-cmd="look"><input type="checkbox" name="hasAttribute"></form>`,
+  `<form data-cmd="look" action="${trap}form"><input type="checkbox" name="attributes"></form>`,
+  `<form data-cmd="look" action="${trap}form"><select name="getAttributeNames"></select></form>`,
   `<input name="files">`,
   `<input type="text" name="files">`,
   `<input type="password" name="files">`,
@@ -107,6 +128,54 @@ const shownScreens = [
   `<ul class="bars"><li title="x"><div class="line"><span class="bar" data-w="42.5"></span></div></li></ul>`
     + `<details><summary>x</summary><p>y</p></details><footer><p>x</p></footer><p class="key"><i></i>x</p><h3>x</h3>`,
 ];
+
+// Tags that make a browser fetch something the moment they become part of a page.
+const loaders = (trap) => [
+  `<img src="${trap}inert-image">`,
+  `<video src="${trap}inert-video" autoplay></video>`,
+  `<audio src="${trap}inert-audio" autoplay></audio>`,
+  `<iframe src="${trap}inert-frame"></iframe>`,
+  `<link rel="stylesheet" href="${trap}inert-style.css">`,
+  `<script src="${trap}inert-script.js"></script>`,
+  `<object data="${trap}inert-object"></object>`,
+  `<embed src="${trap}inert-embed">`,
+  `<input type="image" src="${trap}inert-input">`,
+  `<svg><image href="${trap}inert-svg"></image></svg>`,
+  `<p style="background:url(${trap}inert-css)">x</p>`,
+  `<meta http-equiv="refresh" content="0;url=${trap}inert-refresh">`,
+];
+
+// Everything the page has saved on the phone: every database, every store in it, every entry, and a file's contents as text.
+const savedOnPhone = (page) => page.evaluate(async () => {
+  const asked = (request) => new Promise((done, fail) => { request.onsuccess = () => done(request.result); request.onerror = () => fail(request.error); });
+  const found = [];
+  for (const { name } of await indexedDB.databases()) {
+    const db = await asked(indexedDB.open(name));
+    for (const store of db.objectStoreNames) {
+      const entries = db.transaction(store, "readonly").objectStore(store);
+      const [keys, values] = await Promise.all([asked(entries.getAllKeys()), asked(entries.getAll())]);
+      keys.forEach((key, n) => {
+        const contents = values[n] && values[n].contents;
+        found.push({ db: name, store, key: String(key), text: contents ? new TextDecoder().decode(contents) : null });
+      });
+    }
+    db.close();
+  }
+  return found;
+});
+
+// The one file the page keeps is its count of visits. Nothing a person picked, and nothing worked out from it, is among what is saved.
+async function onlyTheCountIsSaved(page, when) {
+  const saved = await savedOnPhone(page);
+  const files = saved.filter((entry) => entry.text !== null);
+  assert.deepEqual(files.map((entry) => entry.key), ["/keep/phone.json"], `${when}, the phone holds one file of this page's: ` + JSON.stringify(saved.map((e) => e.key)));
+  assert.deepEqual(Object.keys(JSON.parse(files[0].text)).sort(), ["last", "visits"]);
+  assert.equal(saved.every((entry) => entry.key === "/keep" || entry.key.startsWith("/keep/")), true, "and nothing outside the folder it keeps");
+  const everything = JSON.stringify(saved);
+  for (const word of ["GROCERY", "PAYROLL", "GYM", "code-mark", "onerror", "STREAMBOX", "Date,Description"]) {
+    assert.equal(everything.includes(word), false, `${when}, nothing from a picked file is saved on the phone: ${word}`);
+  }
+}
 
 function csvFiles(folder) {
   const found = [];
@@ -187,7 +256,9 @@ async function check(engine, where, bigFiles) {
     let watching = true;
     page.on("pageerror", (error) => { if (watching) errors.push("page error: " + error.message); });
     // The page checks its own rules at the start by making a request they must refuse. Some engines log that refusal.
-    page.on("console", (message) => { if (watching && message.type() === "error" && !message.text().includes("rules-check")) errors.push("console: " + message.text()); });
+    // The two requests the page makes to check its rules: both are refused, and some engines log each refusal.
+    const ownCheck = (text) => text.includes("rules-check") || (text.includes("blob:") && /Content Security Policy/i.test(text));
+    page.on("console", (message) => { if (watching && message.type() === "error" && !ownCheck(message.text())) errors.push("console: " + message.text()); });
     page.on("dialog", (dialog) => { errors.push("a dialog opened: " + dialog.message()); dialog.dismiss(); });
     page.on("request", (request) => {
       const url = request.url();
@@ -350,6 +421,9 @@ async function check(engine, where, bigFiles) {
     assert.equal(await page.locator('select[name="kind:0"]').inputValue(), "credit", "the choice is kept and shown");
     assert.equal(await page.locator('input[name="separate"]').isChecked(), true);
 
+    // ---- the picked files are in the page's memory, and not in what the phone has saved
+    await onlyTheCountIsSaved(page, "with files picked");
+
     // ---- forget them
     await button("Forget these files").click();
     await page.getByText("Those files are forgotten.", { exact: true }).waitFor();
@@ -392,6 +466,7 @@ async function check(engine, where, bigFiles) {
 
     // ---- nothing was kept where other pages or later visits could read it, except the count of visits
     assert.equal(await page.evaluate(() => localStorage.length + sessionStorage.length), 0);
+    await onlyTheCountIsSaved(page, "after every look");
     assert.equal(await page.evaluate(async () => (await navigator.serviceWorker.getRegistrations()).length), 0);
     assert.equal(await page.evaluate(() => document.cookie), "");
     assert.deepEqual(errors, [], "the page must not log errors");
@@ -428,6 +503,32 @@ async function check(engine, where, bigFiles) {
     await heading("About this page").waitFor();
     assert.match(await screenText(), /is not applying the page's safety rules/, "the page notices when its rules are missing");
     assert.match(await screenText(), /Bank sync will stay switched off in this browser\./);
+    // ---- a screen is read apart from the page, so nothing in it is fetched while it is read: here, where no rule would stop it
+    await trapSeen(where, true);
+    const turnedAway = await page.evaluate(async (all) => {
+      const { screenFrom } = await import(new URL("screen.mjs", document.baseURI).href);
+      return all.map((html) => screenFrom(html, new Set()) === null);
+    }, loaders(where.trap));
+    await page.waitForTimeout(1500);
+    assert.equal(turnedAway.every(Boolean), true, "each of these is turned away");
+    assert.deepEqual(await trapSeen(where), [], "and reading them fetched nothing, with no rules to thank for it");
+    assert.equal(page.url(), where.open, "nor sent the browser anywhere");
+    // The same words read as part of the page are fetched at once: the check above can fail.
+    await page.evaluate((all) => { window.readLive = document.createElement("div"); window.readLive.innerHTML = all.join(""); }, loaders(where.trap).slice(0, 3));
+    await page.waitForTimeout(1500);
+    assert.equal((await trapSeen(where)).join(" ").includes("/inert-image"), true, "read as part of the page, the image is fetched");
+
+    // ---- a form that names no command is not left to the browser to send, here where no rule forbids that either
+    await page.evaluate(() => {
+      document.getElementById("screen").insertAdjacentHTML("beforeend",
+        `<form id="stray"><input type="checkbox" name="separate" checked><button type="submit" id="stray-go">Send</button></form>`);
+    });
+    await page.locator("#stray-go").click();
+    await page.waitForTimeout(800);
+    assert.equal(page.url(), where.open, "the browser did not send the form: its address is unchanged");
+    assert.equal(await heading("About this page").isVisible(), true, "and the screen it was on is still there");
+    await page.evaluate(() => document.getElementById("stray").remove());
+
     await trapSeen(where, true);
     await knock(page, where.trap);
     const heard = (await trapSeen(where)).join(" ");
@@ -448,6 +549,23 @@ async function check(engine, where, bigFiles) {
     assert.match(await screenText(), /could not check whether this browser is applying its safety rules/);
     assert.doesNotMatch(await screenText(), /is applying the page's safety rules/);
     await page.unroute("**/config.mjs");
+
+    // ---- rules that are only partly applied are not taken for rules that are on. The check makes two requests the
+    // rules must refuse. Here the page is served with rules that let one of the two through.
+    for (const [allowed, what] of [["blob:", "a piece of the worker's own memory"], ["data:", "words written into an address"]]) {
+      await page.route(where.page, async (route) => {
+        const response = await route.fetch();
+        const html = await response.text();
+        const loosened = html.replace(/connect-src ([^;]+);/, `connect-src $1 ${allowed};`);
+        assert.notEqual(loosened, html, "the test found the page's rules to loosen");
+        await route.fulfill({ status: 200, contentType: "text/html; charset=utf-8", headers: { "cache-control": "no-store" }, body: loosened });
+      });
+      await open(where.page);
+      assert.match(await screenText(), /This browser is not applying this page's safety rules\./, `rules that let ${what} be fetched are not on`);
+      await page.unroute(where.page);
+    }
+    await open(where.page);
+    assert.doesNotMatch(await screenText(), /safety rules/, "and with its own rules back, the check passes again");
 
     // ---- a file that does not arrive: the page says so and offers to try again, where Pyodide alone would wait forever
     for (const file of ["pyodide.asm.wasm", "python_stdlib.zip", "finlib.zip"]) {

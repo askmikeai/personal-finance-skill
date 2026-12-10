@@ -262,6 +262,26 @@ class ReadingFiles(Folder):
         self.assertEqual((self.tmp / "activity.csv").read_text(encoding="utf-8"), original)
 
 
+    def test_a_file_with_a_very_long_name_is_read_and_nothing_of_it_is_left_behind(self):
+        # The look copies each file under its number and its own name, into a folder named after the account, and an
+        # account with nothing else to go by is named after its file. Neither name may outgrow what a folder can hold.
+        name = "q" * 236 + ".csv"    # 240 bytes: near the longest name a computer's folders take
+        try:
+            write(self.tmp, name, card_rows())
+        except OSError:
+            self.skipTest("this computer's folders do not take a name that long")
+        with tempfile.TemporaryDirectory() as scratch:
+            found = look.run([str(self.tmp / name)], today=TODAY, work_dir=Path(scratch) / "work")
+            self.assertEqual([p.name for p in (Path(scratch) / "work").iterdir()], [], "the copies were made where asked, and removed")
+        self.assertEqual(found["accounts"][0]["files"], [name])
+        self.assertLessEqual(len(found["accounts"][0]["id"]), 84)
+        for stem in ("q" * 400, "\u6f22" * 200, "\U0001d518" * 200, "plain"):
+            copied = look._copy_name(7, stem)
+            self.assertLessEqual(len(copied.encode("utf-8")), 255)
+            self.assertRegex(copied, r"^007-.*\.csv$")
+        self.assertEqual(look._copy_name(7, "plain"), "007-plain.csv")
+
+
 class WhichFilesAreOneAccount(Folder):
     def test_two_exports_of_one_account_that_overlap_are_counted_once(self):
         write(self.tmp, "summer.csv", card_rows(months=[(2026, m) for m in (6, 7, 8, 9)]))

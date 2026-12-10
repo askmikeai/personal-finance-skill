@@ -18,6 +18,41 @@ function within(promise, ms) {
   return Promise.race([promise, new Promise((_, reject) => setTimeout(() => reject(new Error("timeout")), ms))]);
 }
 
+// Whether this browser is applying the page's rules to the worker this runs in.
+// ownFile: the address of one of the page's own files, which the rules let the worker ask for.
+//
+// The rules let a worker ask its own site for files, and nothing else. So two requests are made here that the
+// rules have to refuse and that never leave the phone: for a few words written into an address, and for a piece
+// of this worker's own memory. They are fetched by different parts of a browser, and with no rules a browser
+// answers both.
+//   false  one of them went through: the rules are not being applied in this browser.
+//   true   both were refused, and a request the rules allow went through: this worker can make requests, and
+//          the two it should not make were stopped.
+//   null   nothing went through at all, so the refusals prove nothing.
+// Only true lets the program send anything to a bank (finlib/browser_http.py).
+//
+// A browser can also tell a page that its rules refused something (a "securitypolicyviolation" event). That would
+// be better proof, and it is not used: Safari on an iPhone refuses these requests and tells a worker nothing
+// (tried on iOS Safari 26.5), so waiting for it would switch bank sync off on every iPhone.
+export async function rulesAreOn(ownFile) {
+  const arrives = async (address, options) => {
+    try {
+      return (await fetch(address, options)).ok;
+    } catch {
+      return false;
+    }
+  };
+  const ownMemory = URL.createObjectURL(new Blob(["rules-check"], { type: "text/plain" }));
+  try {
+    if (await arrives("data:text/plain,rules-check")) return false;
+    if (await arrives(ownMemory)) return false;
+  } finally {
+    URL.revokeObjectURL(ownMemory);
+  }
+  // A file the browser has just fetched and kept, so this is rarely a second trip to the site.
+  return (await arrives(ownFile, { cache: "force-cache" })) ? true : null;
+}
+
 function sync(FS, fromPhone) {
   return new Promise((resolve, reject) => FS.syncfs(fromPhone, (err) => (err ? reject(err) : resolve())));
 }

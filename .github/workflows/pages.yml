@@ -15,11 +15,15 @@ name: Phone page
 # them, and none of them goes into the page.
 #
 # Each action is pinned to a full commit id, so a tag that moves cannot change what runs here.
+#
+# It runs when main changes, and from nothing else: it cannot be started by hand or from another branch. A copy
+# of this file on another branch could say otherwise, so what finally keeps other branches from publishing is a
+# setting, not this file: the repository's "github-pages" environment has to allow deployments from main only
+# (Settings, Environments). docs/phone-page.md says how to check it.
 
 on:
   push:
     branches: [main]
-  workflow_dispatch:
 
 permissions:
   contents: read
@@ -94,7 +98,7 @@ jobs:
 
   publish:
     needs: build
-    # Only main is ever published, also when the workflow is started by hand from another branch.
+    # Only main is ever published.
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     permissions:

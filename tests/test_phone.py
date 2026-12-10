@@ -347,6 +347,7 @@ class Hostile(PhoneCase):
             ["../../etc/passwd.csv", "C:\\Users\\x\\card.csv", "card.csv", "CARD.CSV", "", "...", "a\x00b\tc.csv", "plain", "plain", "x" * 300 + ".csv", None])]
         self.assertEqual(names[:9], ["etc passwd.csv", "C Users x card.csv", "card.csv", "CARD (2).CSV", "file-5.csv", "file-6.csv", "a b c.csv", "plain", "plain (2)"])
         self.assertLessEqual(len(names[9]), 120)
+        self.assertTrue(names[9].endswith(".csv"))
         self.assertEqual(names[10], "file-11.csv")
         for name in names:
             self.assertEqual((self.phone.files_dir / name).resolve().parent, self.phone.files_dir.resolve())
@@ -366,6 +367,53 @@ class Hostile(PhoneCase):
             self.assertNotRegex(kept, "[\ud800-\udfff]")
             kept.encode("utf-8")
             json.loads(self.phone.handle_json("look_again", "{}"))["html"].encode("utf-8")
+
+    def test_a_long_name_is_cut_to_what_the_page_can_hold_and_delete(self):
+        # The folders in a page's memory list a name cut to 255 bytes, so a longer one can be written and never found
+        # again to delete. A name is counted in bytes, and letters outside English take up to four each.
+        used: set[str] = set()
+        long_names = ["\u6f22" * 83 + ".csv", "\u6f22" * 100 + ".csv", "\U0001d518" * 116 + ".csv", "\u00e9" * 300 + ".csv",
+                      "x" * 300 + ".csv", "\u6f22" * 100 + ".csv", "\u6f22" * 300, "x" * 200 + "." + "y" * 200]
+        for n, name in enumerate(long_names):
+            kept = phone.safe_name(name, n, used)
+            self.assertLessEqual(len(kept.encode("utf-8")), phone.MAX_NAME_BYTES + len(" (40)"), kept)
+            self.assertLessEqual(len(kept), phone.MAX_NAME + len(" (40)"))
+            self.assertLessEqual(len(look._copy_name(999, Path(kept).stem).encode("utf-8")), 255, "and the copy the look makes of it")
+            if name.endswith(".csv"):
+                self.assertTrue(kept.endswith(".csv"), "a name that is cut still says what the file is: " + kept)
+        self.assertEqual(len(used), len(long_names), "two long names that are cut the same are still told apart")
+        out = self.pick([(name, CARD) for name in long_names[:3]])
+        self.assertTrue(out["ok"], self.phone.last_error)
+        self.assertIn("A quick look at your money", out["html"])
+        self.assertFalse(self.phone.work.exists(), "the look's own copies are gone as soon as it is done")
+        self.assertIn(phone.FORGOTTEN, self.phone.handle("forget")["html"])
+        self.assertEqual([p.name for p in self.phone.session.iterdir()], [])
+
+    def test_the_looks_copies_stay_in_the_pages_own_folder(self):
+        # Not in the system's temporary folder, which "Forget these files" does not look in.
+        with mock.patch.object(look.tempfile, "mkdtemp", wraps=tempfile.mkdtemp) as made:
+            self.assertTrue(self.pick([("card.csv", CARD)])["ok"])
+            self.assertTrue(self.phone.handle("look_again", {"kind:0": "credit"})["ok"])
+            self.assertTrue(self.phone.handle("demo")["ok"])
+        copies = [call for call in made.call_args_list if call.kwargs.get("prefix") == "money-look-"]
+        self.assertEqual(len(copies), 3, "one working folder for each look")
+        for call in copies:
+            self.assertEqual(Path(call.kwargs["dir"]).resolve(), self.phone.work.resolve())
+        for call in made.call_args_list:
+            self.assertTrue(Path(call.kwargs["dir"]).resolve().is_relative_to(self.phone.session.resolve()), "nothing is made anywhere else")
+        self.assertFalse(self.phone.work.exists())
+
+    def test_forgetting_says_so_only_when_the_files_are_really_gone(self):
+        self.pick([("card.csv", CARD)])
+        with mock.patch.object(phone.shutil, "rmtree"):    # a folder that will not empty, as with a name the page cannot list
+            out = self.phone.handle("forget")
+        self.assertTrue(out["ok"])
+        self.assertNotIn("forgotten", out["html"])
+        self.assertIn(phone.NOT_CLEARED, text_of(out["html"]))
+        self.assertTrue(self.phone.files_dir.exists())
+        self.assertEqual(self.phone.files, [], "the page lets go of them all the same")
+        self.assertIn(phone.FORGOTTEN, self.phone.handle("forget")["html"])
+        self.assertFalse(self.phone.files_dir.exists())
 
     def test_forgetting_also_forgets_what_went_wrong(self):
         # An error's own words can quote a file. They are kept for the tests, and not after the files are forgotten.

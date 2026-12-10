@@ -37,8 +37,8 @@ BANK_POLICY = POLICY.replace("connect-src https://example-money.github.io;", "co
 COMMIT = "0123456789abcdef0123456789abcdef01234567"
 
 
-def load_build():
-    spec = importlib.util.spec_from_file_location("phone_build", PHONE / "build.py")
+def load_build(phone: Path = PHONE):
+    spec = importlib.util.spec_from_file_location("phone_build", phone / "build.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -132,7 +132,11 @@ class Rules(unittest.TestCase):
         self.assertIn("browser_http.install(_rules_on)", engine)
         self.assertNotIn("browser_http.install()", engine)
         worker = (PHONE / "worker.mjs").read_text(encoding="utf-8")
-        self.assertRegex(worker, r"protectedHere = await rulesAreOn\(\);[\s\S]+startEngine\(\{[^}]*rulesOn: protectedHere")
+        self.assertRegex(worker, r"protectedHere = await rulesAreOn\([^;]+\);[\s\S]+startEngine\(\{[^}]*rulesOn: protectedHere")
+        self.assertEqual(engine.count("async function rulesAreOn("), 1)
+        live = (ROOT / "tests" / "phone_live" / "live-worker.mjs").read_text(encoding="utf-8")
+        self.assertNotIn("function rulesAreOn", live, "the live check uses the page's own check, not a copy of it")
+        self.assertRegex(live, r'import \{ rulesAreOn, startEngine \} from "\.\./engine\.mjs";')
 
 
 class Lock(Scratch):
@@ -231,11 +235,28 @@ class Built(Scratch):
         self.assertEqual(changed, {"index.html", "config.mjs"}, "only the page's address and the commit differ")
 
     def test_building_again_replaces_a_build_and_nothing_else(self):
-        (self.out / "app.js").write_text("changed by hand", encoding="utf-8")
         (self.out / "NOTICE.txt").unlink()
         self.assertEqual(build.build(self.out, ORIGIN, REPO, COMMIT), self.manifest)
         self.assertEqual((self.out / "app.js").read_bytes(), (PHONE / "app.js").read_bytes().replace(b"\r\n", b"\n"))
         self.assertTrue((self.out / "NOTICE.txt").is_file())
+
+    def test_a_build_someone_changed_by_hand_is_theirs_and_is_not_emptied(self):
+        # A list of file names is not enough to be taken for a build: each file has to be the one the list describes.
+        (self.out / "app.js").write_text("changed by hand", encoding="utf-8")
+        with self.assertRaises(ValueError) as caught:
+            build.build(self.out, ORIGIN, REPO, COMMIT)
+        self.assertIn("not an earlier build of this page", str(caught.exception))
+        self.assertEqual((self.out / "app.js").read_text(encoding="utf-8"), "changed by hand")
+        self.assertTrue((self.out / "finlib.zip").is_file(), "nothing in it was deleted")
+        mine = self.root / "mine"
+        mine.mkdir()
+        (mine / "index.html").write_text("my own page", encoding="utf-8")
+        (mine / "photo.jpg").write_bytes(b"a picture")
+        for listing in ({"index.html": {}, "photo.jpg": {}}, {"index.html": {"bytes": 11, "sha256": "0" * 64}, "photo.jpg": {"bytes": 9, "sha256": "0" * 64}}):
+            (mine / "build.json").write_text(json.dumps({"files": listing}), encoding="utf-8")
+            with self.assertRaises(ValueError):
+                build.build(mine, ORIGIN, REPO, COMMIT)
+            self.assertEqual((mine / "photo.jpg").read_bytes(), b"a picture")
 
     def test_a_folder_holding_anything_else_is_never_emptied(self):
         # Building empties the folder it writes to. A file called build.json is not enough to be taken for a build.
@@ -320,6 +341,47 @@ class Publishing(unittest.TestCase):
         self.assertRegex(steps[-2], r"^- name: Build the page")
         self.assertRegex(steps[-1], r"^- uses: actions/upload-pages-artifact@", "nothing runs between building the page and handing it over")
 
+    def block(self, lines: list[str], key: str) -> list[str]:
+        """The lines under `key:` in a list of lines, as far as they are indented more than it is."""
+        at = next(n for n, line in enumerate(lines) if line.strip() == key + ":")
+        depth = len(lines[at]) - len(lines[at].lstrip())
+        under = []
+        for line in lines[at + 1:]:
+            if len(line) - len(line.lstrip()) <= depth:
+                break
+            under.append(line.strip())
+        return under
+
+    def test_it_starts_when_main_changes_and_from_nothing_else(self):
+        self.assertEqual(self.block(self.lines, "on"), ["push:", "branches: [main]"])
+        for other in ("workflow_dispatch", "pull_request", "workflow_run", "workflow_call", "schedule", "repository_dispatch"):
+            self.assertNotIn(other, self.text, "nothing else starts a publish")
+
+    def test_each_machine_may_do_only_what_its_job_needs(self):
+        self.assertEqual(self.block(self.lines, "permissions"), ["contents: read"], "by default a job may read the code and nothing more")
+        self.assertNotIn("    permissions:", self.jobs["test"], "the machines that run the test browsers get no more than that")
+        self.assertEqual(self.block(self.jobs["build"], "permissions"), ["contents: read", "pages: read"],
+                         "the machine that builds the page cannot publish it, and cannot write to the repository")
+        self.assertEqual(self.block(self.jobs["publish"], "permissions"), ["pages: write", "id-token: write"])
+        self.assertEqual(sum(line.count("write") for line in self.lines), 2, "and those two are the only things anything here may change")
+        self.assertEqual([line.strip() for line in self.lines if line.strip() == "permissions:"], ["permissions:"] * 3)
+
+    def test_no_step_is_skipped_and_what_was_built_is_what_is_handed_over(self):
+        conditions = [line.strip() for line in self.lines if re.match(r"\s*(- )?if:", line)]
+        self.assertEqual(conditions, ["if: github.ref == 'refs/heads/main'"], "the one condition is the one on publishing")
+        self.assertNotIn("continue-on-error", self.text)
+        self.assertNotRegex(self.text, r"\|\|\s*true|set \+e", "no command's failure is waved through")
+        build_step = next(line for line in self.jobs["build"] if "phone/build.py" in line)
+        self.assertTrue(build_step.endswith(" --out dist/phone"), build_step)
+        at = next(n for n, line in enumerate(self.jobs["build"]) if "upload-pages-artifact@" in line)
+        self.assertEqual([line.strip() for line in self.jobs["build"][at + 1:]], ["with:", "path: dist/phone"],
+                         "the folder handed over is the folder the build wrote, and it is the job's last step")
+        steps = self.block(self.jobs["publish"], "steps")
+        self.assertEqual(len(steps), 2, "publishing is one step")
+        self.assertEqual(steps[0], "- id: deployment")
+        self.assertRegex(steps[1], r"^uses: actions/deploy-pages@[0-9a-f]{40}( # v[0-9.]+)?$")
+        self.assertNotIn("run:", " ".join(self.jobs["publish"]), "and it runs nothing of this repository's")
+
     def test_only_main_is_published_and_no_action_can_change_under_it(self):
         self.assertIn("    if: github.ref == 'refs/heads/main'", self.jobs["publish"])
         self.assertEqual([line.strip() for line in self.lines[self.lines.index("permissions:") + 1:self.lines.index("concurrency:")]], ["contents: read"])
@@ -400,6 +462,63 @@ class Exact(Scratch):
         self.assertNotEqual(code, 0)
         self.assertIn(self.head + "-changed", said)
         self.assertFalse(out.exists())
+
+    def test_a_change_git_was_told_to_overlook_still_counts(self):
+        # `git status` says nothing about any of these. The build compares what it ships with the commit itself.
+        def refused(what: str) -> None:
+            code, said, out = self.run_build()
+            self.assertEqual((code, self.commit_of(out)), (0, self.head + "-changed"), what + ": " + said)
+            shutil.rmtree(out)
+            code, said, out = self.run_build("--exact")
+            self.assertNotEqual(code, 0, what)
+            self.assertIn("Nothing was built.", said)
+            self.assertFalse(out.exists())
+
+        # a new file the build would ship, named in the checkout's own private ignore list
+        (self.repo / ".git" / "info").mkdir(exist_ok=True)
+        (self.repo / ".git" / "info" / "exclude").write_text("finlib/extra.py\n", encoding="utf-8")
+        (self.repo / "finlib" / "extra.py").write_text("# not part of any commit\n", encoding="utf-8")
+        self.assertEqual(self.git("status", "--porcelain", "--untracked-files=all").strip(), "", "git status sees nothing")
+        refused("a file in .git/info/exclude")
+        (self.repo / "finlib" / "extra.py").unlink()
+
+        # a file of the page that git was told to take as unchanged
+        for flag, name in (("--assume-unchanged", "phone/app.js"), ("--skip-worktree", "finlib/look.py")):
+            original = (self.repo / name).read_bytes()
+            self.git("update-index", flag, name)
+            (self.repo / name).write_bytes(original + b"\n# one more line\n")
+            self.assertEqual(self.git("status", "--porcelain", "--untracked-files=all").strip(), "", "git status sees nothing")
+            refused(name + " marked " + flag)
+            (self.repo / name).write_bytes(original)
+            self.git("update-index", flag.replace("--", "--no-"), name)
+
+        # a file of the program that is in the commit and gone from the folder, again kept from git status
+        self.git("update-index", "--assume-unchanged", "finlib/server.py")    # one the build itself does not need in order to run
+        (self.repo / "finlib" / "server.py").unlink()
+        refused("a file missing from the folder")
+        self.git("update-index", "--no-assume-unchanged", "finlib/server.py")
+        self.git("checkout", "--", "finlib/server.py")
+
+        code, said, out = self.run_build("--exact")
+        self.assertEqual((code, self.commit_of(out)), (0, self.head), "and put back as it was, it builds as its commit again: " + said)
+
+    def test_the_build_asks_about_its_own_checkout_whatever_the_environment_says(self):
+        other = self.root / "other"
+        other.mkdir()
+        subprocess.run(["git", "init", "-q", str(other)], check=True, capture_output=True)
+        out = self.root / "built"
+        done = subprocess.run([sys.executable, str(self.repo / "phone" / "build.py"), "--origin", ORIGIN, "--repo-url", REPO,
+                               "--pyodide", str(PYODIDE), "--out", str(out), "--exact"], cwd=self.repo, capture_output=True, text=True,
+                              env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1", "GIT_DIR": str(other / ".git"), "GIT_WORK_TREE": str(other)})
+        self.assertEqual((done.returncode, self.commit_of(out)), (0, self.head), done.stdout + done.stderr)
+
+    def test_line_endings_a_checkout_changed_do_not_count(self):
+        # Windows can check text files out with its own line endings. The page is built with one kind either way.
+        for name in ("phone/app.js", "finlib/look.py"):
+            data = (self.repo / name).read_bytes()
+            self.assertNotIn(b"\r\n", data)
+            (self.repo / name).write_bytes(data.replace(b"\n", b"\r\n"))
+        self.assertEqual(load_build(self.repo / "phone")._differences(), [])
 
     def test_a_file_git_is_told_to_ignore_does_not_count(self):
         (self.repo / "finlib" / "__pycache__").mkdir()

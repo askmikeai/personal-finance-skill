@@ -5,7 +5,7 @@ Nothing here knows it is inside a browser, so all of it is tested with ordinary 
 
 Two folders. `keep` is saved on the phone between visits. `session` lives only in the page's memory and is gone when
 the page closes. In this version the only thing kept is a count of visits, which shows whether saving works on
-this phone. The files a person picks stay in `session`.
+this phone. The files a person picks stay in `session`, and so does every copy the look makes of them while it works.
 """
 from __future__ import annotations
 
@@ -24,16 +24,26 @@ NOTE = "phone.json"       # keep/: the count of visits
 MAX_FILE = 20_000_000     # bytes in one picked file
 MAX_TOTAL = 40_000_000    # bytes in all the picked files together: they are all held in the page's memory at once
 MAX_FILES = 40
+MAX_NAME = 120            # letters kept of a picked file's name
+MAX_NAME_BYTES = 180      # and bytes. The folders in a page's memory cannot list a name over 255 bytes, so they cannot
+                          # delete it either, and the look puts a few more letters in front of a name when it copies a file.
 KINDS = {"bank", "credit", "brokerage"}
 SIGNS = {"positive", "negative"}
 UNKNOWN = "This page asked for something it does not know how to do. Reload the page and try again."
 BROKEN = "Something went wrong on this page. Nothing was changed. Reload the page and try again."
+FORGOTTEN = "Those files are forgotten."
+NOT_CLEARED = "Those files could not be cleared from this page's memory. Close this page, or reload it, and they are gone."
 
 
 def safe_name(name: str, n: int, used: set[str]) -> str:
     """A file's own name, made safe to use as a file name here, and different from the ones already taken."""
-    base = re.sub(r"\s+", " ", re.sub(r"[\x00-\x1f\x7f/\\:\ud800-\udfff]", " ", str(name or ""))).strip(" .")[:120].strip(" .")
-    base = base or f"file-{n + 1}.csv"
+    base = re.sub(r"\s+", " ", re.sub(r"[\x00-\x1f\x7f/\\:\ud800-\udfff]", " ", str(name or ""))).strip(" .")
+    stem, dot, ext = base.rpartition(".")
+    ending = dot + ext if stem and len(ext) <= 8 else ""    # ".csv" stays on a name that is cut: it says what the file is
+    stem = (stem if ending else base)[:MAX_NAME - len(ending)]
+    while len((stem + ending).encode("utf-8")) > MAX_NAME_BYTES:
+        stem = stem[:-1]
+    base = (stem.strip(" .") + ending).strip(" .") or f"file-{n + 1}.csv"
     stem, dot, ext = base.rpartition(".")
     candidate, k = base, 1
     while candidate.lower() in used:
@@ -48,6 +58,7 @@ class Phone:
         self.keep, self.session = Path(keep), Path(session)
         self.incoming = self.session / "incoming"    # the page writes each picked file here, under a number
         self.files_dir = self.session / "files"
+        self.work = self.session / "work"            # the look's own copies, while it works
         self.info = {"repo": REPO, "commit": "", "version": "", "test": True,
                      "protected": None, "storage": "off", "visits": 0, **(build or {})}
         self.today: date | None = None
@@ -102,11 +113,14 @@ class Phone:
             return "off", 0
         return ("kept" if before else "first"), before + 1
 
-    def _forget(self) -> None:
-        for folder in (self.files_dir, self.incoming):
+    def _forget(self) -> bool:
+        """Drop the picked files, every copy made of them and what was chosen for them. False when a file is still there."""
+        folders = (self.files_dir, self.incoming, self.work)
+        for folder in folders:
             shutil.rmtree(folder, ignore_errors=True)
         self.files, self.rules, self.choices = [], None, {}
         self.last_error = ""    # an error's own words can quote a file
+        return not any(folder.exists() for folder in folders)    # looked at, not assumed: a folder that would not empty is still there
 
     def _take_files(self, picked: list) -> str | None:
         """Move what the page wrote under numbers to files under their own names. Returns a problem, or None."""
@@ -138,6 +152,13 @@ class Phone:
                 self.files.append({"name": name, "path": target})
         return None
 
+    def _looked(self, inputs: list[str], **options) -> dict:
+        """One look. Its copies of the files are made in this page's own folder, and are gone again when it is done."""
+        try:
+            return look.run(inputs, today=self._today(), work_dir=self.work, **options)
+        finally:
+            shutil.rmtree(self.work, ignore_errors=True)
+
     def _run_look(self) -> dict:
         kinds, signs = self.choices.get("kind", {}), self.choices.get("sign", {})
         paths = {f["name"]: str(f["path"]) for f in self.files}
@@ -146,10 +167,10 @@ class Phone:
             return [paths[name] for name in paths if table.get(name) == value]
 
         try:
-            found = look.run(list(paths.values()), card=chosen(kinds, "credit"), bank=chosen(kinds, "bank"),
-                             invest=chosen(kinds, "brokerage"), spending_positive=chosen(signs, "positive"),
-                             spending_negative=chosen(signs, "negative"), separate=bool(self.choices.get("separate")),
-                             rules=str(self.rules) if self.rules else None, today=self._today())
+            found = self._looked(list(paths.values()), card=chosen(kinds, "credit"), bank=chosen(kinds, "bank"),
+                                 invest=chosen(kinds, "brokerage"), spending_positive=chosen(signs, "positive"),
+                                 spending_negative=chosen(signs, "negative"), separate=bool(self.choices.get("separate")),
+                                 rules=str(self.rules) if self.rules else None)
         except ValueError as exc:    # the look's own words for what it could not read: written to be shown
             words = str(exc)
             for folder in (str(self.files_dir) + "/", str(self.files_dir) + "\\"):
@@ -181,7 +202,7 @@ class Phone:
         scratch = Path(tempfile.mkdtemp(prefix="demo-", dir=self.session))
         try:
             demo.write_csvs(scratch, demo.build_events())
-            found = look.run(sorted(str(f) for f in scratch.rglob("*.csv")), today=self._today())
+            found = self._looked(sorted(str(f) for f in scratch.rglob("*.csv")))
         finally:
             shutil.rmtree(scratch, ignore_errors=True)
         return self._screen(phone_page.look_result(found, True, [], {}), "The demo")
@@ -190,7 +211,8 @@ class Phone:
         picked = args.get("files")
         if not isinstance(picked, list) or not picked:
             return self._home(args, "Pick one or more files first.")
-        shutil.rmtree(self.files_dir, ignore_errors=True)    # the last look's files. The new ones are still in incoming.
+        for folder in (self.files_dir, self.work):    # the last look's files. The new ones are still in incoming.
+            shutil.rmtree(folder, ignore_errors=True)
         self.files, self.rules, self.choices = [], None, {}
         try:
             trouble = self._take_files(picked)
@@ -221,8 +243,7 @@ class Phone:
         return self._run_look()
 
     def _forget_command(self, args: dict) -> dict:
-        self._forget()
-        return self._home(args, "Those files are forgotten.")
+        return self._home(args, FORGOTTEN if self._forget() else NOT_CLEARED)
 
     def _computer(self, args: dict) -> dict:
         return self._screen(phone_page.on_computer(self.info), "Continue on your computer")
