@@ -43,7 +43,7 @@ jobs:
         run: python phone/build.py --origin "$ORIGIN" --repo-url "https://github.com/$GITHUB_REPOSITORY" --commit "$GITHUB_SHA" --out dist/phone
         env:
           ORIGIN: ${{ steps.pages.outputs.origin }}
-      - name: Test what was built before it is published
+      - name: Test this code before it is published
         run: |
           python -m unittest tests.test_phone tests.test_browser_http tests.test_phone_build
           node --test tests/phone_pyodide.test.mjs
@@ -53,6 +53,8 @@ jobs:
 
   publish:
     needs: build
+    # Only main is ever published, also when the workflow is started by hand from another branch.
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     permissions:
       pages: write
