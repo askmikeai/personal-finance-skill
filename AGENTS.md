@@ -11,6 +11,7 @@ Read the hard rules at the bottom before you do anything.
 | `fin.py` | the command-line program |
 | `finlib/` | the code: importers, categories, recurring charges, the balance forecast, bank sync, the web server |
 | `dashboard/` | the web page |
+| `phone/` | the phone page: this program running inside a phone's browser, with no server (`docs/phone-page.md`) |
 | `tests/test_finlib.py` | the tests: `python3 -m unittest tests.test_finlib` |
 | `skills/` | the daily check and the no-setup look at files, each written as an agent skill |
 | `config.example/` | made-up examples of the settings files |

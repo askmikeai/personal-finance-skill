@@ -1,0 +1,112 @@
+name: Phone page
+
+# Tests the phone page, builds it (phone/build.py) and publishes it with GitHub Pages. docs/phone-page.md explains the page.
+#
+# Nothing is published until this commit has passed its tests in real browser engines: Chrome's and Safari's on
+# Linux, and both again on macOS, the nearest thing here to an iPhone.
+#
+# What is published is exactly what this commit builds. The build runs on a machine of its own that has run
+# nothing but the steps written below, and the test browsers are never installed on it. The build stops unless
+# the checkout is exactly this commit, with no file changed and none added (--exact).
+#
+# The one thing brought into the page from outside is the Pyodide package pinned in package-lock.json, and the
+# build refuses it unless every file matches phone/pyodide.lock.json. npm also fetches the other packages named in
+# package-lock.json, the Playwright test library among them. No install script is run, the build runs none of
+# them, and none of them goes into the page.
+#
+# Each action is pinned to a full commit id, so a tag that moves cannot change what runs here.
+#
+# It runs when main changes, and from nothing else: it cannot be started by hand or from another branch. A copy
+# of this file on another branch could say otherwise, so what finally keeps other branches from publishing is a
+# setting, not this file: the repository's "github-pages" environment has to allow deployments from main only
+# (Settings, Environments). docs/phone-page.md says how to check it.
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: phone-page
+  cancel-in-progress: false
+
+jobs:
+  test:
+    strategy:
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            deps: --with-deps
+          - os: macos-15
+            deps: ''
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - name: Install the pinned packages, running no install scripts
+        run: npm ci --ignore-scripts
+      - name: Install the test browsers
+        run: npx playwright install $DEPS chromium webkit
+        env:
+          DEPS: ${{ matrix.deps }}
+      - name: Test the program
+        run: python -m unittest discover -s tests
+      - name: Test the program inside Pyodide, as the phone page runs it
+        run: node --test tests/phone_pyodide.test.mjs
+      - name: Test the phone page in Chrome's engine and in Safari's
+        run: npm run test:phone
+
+  build:
+    needs: test
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      pages: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - name: Install the pinned Pyodide, running no install scripts
+        run: npm ci --ignore-scripts
+      - id: pages
+        uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
+      # The last step before the upload: nothing runs between building the page and handing it over.
+      - name: Build the page for the address it is served from, from exactly this commit
+        run: python phone/build.py --exact --commit "$GITHUB_SHA" --origin "$ORIGIN" --repo-url "https://github.com/$GITHUB_REPOSITORY" --out dist/phone
+        env:
+          ORIGIN: ${{ steps.pages.outputs.origin }}
+      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: dist/phone
+
+  publish:
+    needs: build
+    # Only main is ever published.
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

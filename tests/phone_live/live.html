@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<!-- The phone page's rules with SimpleFIN added, written in by tests/phone_fixture.py. -->
+<meta http-equiv="Content-Security-Policy" content="__POLICY__">
+<meta name="referrer" content="no-referrer">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Live check: SimpleFIN's demo bank</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<div class="viz-root">
+<main>
+<header><h1>Live check</h1>
+<p class="muted">A real round trip from this browser to SimpleFIN's made-up demo bank, through the phone page's own code. No real account is involved.</p></header>
+<p id="verdict" class="notice" role="status">Working…</p>
+<section class="card"><ul class="note-list" id="steps"><li>Starting Python…</li></ul></section>
+</main>
+</div>
+<script type="module" src="live.js"></script>
+</body>
+</html>

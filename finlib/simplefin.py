@@ -62,9 +62,15 @@ class SimpleFinError(Exception):
 # ------------------------------------------------------------------ HTTP
 
 def _checked(url: str) -> urllib.parse.SplitResult:
-    parts = urllib.parse.urlsplit(url.strip())
-    host = (parts.hostname or "").lower()
-    if parts.scheme != "https" or not (host == "simplefin.org" or host.endswith(".simplefin.org")):
+    parts, host = None, ""
+    try:
+        if "\\" not in url:      # a browser reads a backslash as a slash, which moves where the host name ends
+            parts = urllib.parse.urlsplit(url.strip())
+            host = (parts.hostname or "").lower()
+            parts.port              # a port that is not a number is refused here, not later
+    except ValueError:              # a malformed address. The error's own words can quote the login, so they are dropped.
+        parts = None
+    if parts is None or parts.scheme != "https" or not (host == "simplefin.org" or host.endswith(".simplefin.org")):
         raise SimpleFinError("That doesn't look like a SimpleFIN address (it must be an https://…simplefin.org link).")
     return parts
 
@@ -77,7 +83,12 @@ class _SameSiteRedirects(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
+_browser_send = None   # Inside a web browser Python has no sockets: browser_http.install() puts its sender here.
+
+
 def _open(req: urllib.request.Request, timeout: int = 90) -> bytes:
+    if _browser_send is not None:
+        return _browser_send(req, timeout)
     req.add_header("User-Agent", USER_AGENT)   # SimpleFIN's front door turns away Python's default one
     opener = urllib.request.build_opener(urllib.request.HTTPSHandler(context=ssl.create_default_context()), _SameSiteRedirects())
     try:

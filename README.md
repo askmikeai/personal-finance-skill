@@ -8,6 +8,8 @@ Everything stays in this folder. Nothing is uploaded. The one outside connection
 
 **On a phone, or no computer handy?** You can still find your subscriptions. Attach your bank and card files to a chat in the Claude app and it reads them with this program. [docs/phone.md](docs/phone.md) has the three steps. That way your files go to Claude, which the rest of this project never does: the page says exactly what is sent.
 
+**No AI plan either?** A free phone page is being tested. It runs this same program inside your phone's browser, so your files never leave the phone. Today it reads CSV files; bank sync is planned. [docs/phone-page.md](docs/phone-page.md) explains it.
+
 ## What you get
 
 A dashboard in your web browser with six pages and a Settings button.
@@ -257,7 +259,9 @@ python3 -m unittest discover -s tests -v
 
 The tests use made-up names and numbers and do not touch your data or any external service. HTTP tests run on an ephemeral loopback port. Windows tests exercise real user-scoped credential encryption; macOS and Linux tests verify owner-only file permissions. The original `python3 -m unittest tests.test_finlib` command also works.
 
-For the optional dashboard browser tests, install Node.js and run `npm ci`, `npx playwright install chromium`, then `npm run test:browser`. These development dependencies are not needed to run the application. The browser tests start their own synthetic dashboard and check draft preservation, failed saves and error recovery.
+For the optional dashboard browser tests, install Node.js and run `npm ci --ignore-scripts`, `npx playwright install chromium`, then `npm run test:browser`. These development dependencies are not needed to run the application. The browser tests start their own synthetic dashboard and check draft preservation, failed saves and error recovery.
+
+The phone page has its own tests, listed in [docs/phone-page.md](docs/phone-page.md). Its build tests are skipped until `npm ci --ignore-scripts` has fetched Pyodide.
 
 ## Not financial advice
 

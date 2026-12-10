@@ -337,7 +337,7 @@ def plan(sources: list[Source], *, separate: bool = False) -> list[Account]:
         used[name] += 1
         if used[name] > 1:
             name = f"{name} ({used[name]})"
-        ident = slug(name)
+        ident = slug(name)[:80].strip("-") or "unknown"    # it is also a folder's name, and an account can be named after a file
         while any(a.id == ident for a in accounts):
             ident += "-x"
         accounts.append(Account(id=ident, name=name, kind=first.kind, institution=first.institution, files=files))
@@ -740,10 +740,17 @@ def rules_at_work(conn, good: list[dict], rules_file: Path) -> tuple[set[str], l
     return ruled, notes
 
 
+def _copy_name(n: int, stem: str) -> str:
+    """What a file is copied under while it is read: its number, then as much of its own name as any folder can hold.
+    The number is what the copy is known by afterwards."""
+    return f"{n:03d}-{stem.encode('utf-8', 'ignore')[:120].decode('utf-8', 'ignore')}.csv"
+
+
 def run(inputs: list[str], *, card: list[str] = (), bank: list[str] = (), invest: list[str] = (),
         spending_positive: list[str] = (), spending_negative: list[str] = (), separate: bool = False,
-        rules: str | Path | None = None, today: date | None = None) -> dict:
-    """Read the files and return the summary. Raises ValueError when there is nothing to look at."""
+        rules: str | Path | None = None, today: date | None = None, work_dir: str | Path | None = None) -> dict:
+    """Read the files and return the summary. Raises ValueError when there is nothing to look at.
+    work_dir: where the copies made while working go, and are removed from. The system's temporary folder when not given."""
     today = today or date.today()
     in_options = [n for chosen in (card, bank, invest, spending_positive, spending_negative) for n in chosen]
     files, notes = gather(list(inputs) + [n for n in in_options if Path(n).expanduser().is_file()])
@@ -773,14 +780,16 @@ def run(inputs: list[str], *, card: list[str] = (), bank: list[str] = (), invest
         raise ValueError("There was nothing to read." + ("\n  - " + "\n  - ".join(reasons) if reasons else
                          " Give it one or more CSV files exported from your bank or card."))
 
-    work = Path(tempfile.mkdtemp(prefix="money-look-"))
+    if work_dir:
+        Path(work_dir).mkdir(parents=True, exist_ok=True)
+    work = Path(tempfile.mkdtemp(prefix="money-look-", dir=work_dir))
     try:
         inbox = work / "inbox"
         for acct in accounts:
             folder = inbox / acct.id
             folder.mkdir(parents=True)
             for n, f in enumerate(acct.files):
-                shutil.copyfile(f.path, folder / f"{n:03d}-{f.path.stem}.csv")
+                shutil.copyfile(f.path, folder / _copy_name(n, f.path.stem))
         listed = [{"id": a.id, "name": a.name, "institution": a.institution, "type": a.kind, "folder": a.id,
                    **({"amount_sign": a.amount_sign} if a.amount_sign else {})} for a in accounts]
         (work / "accounts.json").write_text(json.dumps({"accounts": listed}), encoding="utf-8")
