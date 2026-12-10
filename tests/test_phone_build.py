@@ -408,7 +408,11 @@ class Exact(Scratch):
         (self.repo / "finlib").mkdir()
         for source in sorted((ROOT / "finlib").glob("*.py")):
             shutil.copy(source, self.repo / "finlib" / source.name)
-        (self.repo / ".gitignore").write_text("__pycache__/\n*.pyc\ndist/\nnode_modules/\n", encoding="utf-8")
+        # One kind of line ending in the made-up commit on every system: Windows may have checked these out with its own.
+        for path in [*(self.repo / "phone").iterdir(), *(self.repo / "finlib").iterdir()]:
+            if path.is_file():
+                path.write_bytes(path.read_bytes().replace(b"\r\n", b"\n"))
+        (self.repo / ".gitignore").write_bytes(b"__pycache__/\n*.pyc\ndist/\nnode_modules/\n")
         self.git("init", "-q")
         self.git("add", "-A")
         self.git("commit", "-q", "-m", "a made-up commit")
@@ -512,13 +516,48 @@ class Exact(Scratch):
                               env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1", "GIT_DIR": str(other / ".git"), "GIT_WORK_TREE": str(other)})
         self.assertEqual((done.returncode, self.commit_of(out)), (0, self.head), done.stdout + done.stderr)
 
+    NAMES = ("phone/app.js", "finlib/look.py")
+
+    def windows_endings(self, name: str) -> bytes:
+        data = (self.repo / name).read_bytes()
+        self.assertNotIn(b"\r\n", data)
+        changed = data.replace(b"\n", b"\r\n")
+        (self.repo / name).write_bytes(changed)
+        return changed
+
     def test_line_endings_a_checkout_changed_do_not_count(self):
         # Windows can check text files out with its own line endings. The page is built with one kind either way.
-        for name in ("phone/app.js", "finlib/look.py"):
-            data = (self.repo / name).read_bytes()
-            self.assertNotIn(b"\r\n", data)
-            (self.repo / name).write_bytes(data.replace(b"\n", b"\r\n"))
+        for name in self.NAMES:
+            self.windows_endings(name)
         self.assertEqual(load_build(self.repo / "phone")._differences(), [])
+
+    def test_a_commit_that_holds_windows_line_endings_is_still_itself(self):
+        # A commit made on Windows can hold them. This is what the first version of this check got wrong.
+        kept = {name: self.windows_endings(name) for name in self.NAMES}
+        self.git("commit", "-q", "-a", "-m", "the same files with Windows line endings")
+        self.head = self.git("rev-parse", "HEAD").strip()
+        for name, data in kept.items():
+            held = subprocess.run(["git", "cat-file", "blob", f"HEAD:{name}"], cwd=self.repo, check=True, capture_output=True).stdout
+            self.assertEqual(held, data, "the test's commit holds the Windows line endings")
+        build = load_build(self.repo / "phone")
+        self.assertEqual(build._differences(), [])
+        code, said, out = self.run_build("--exact")
+        self.assertEqual((code, self.commit_of(out)), (0, self.head), said)
+        with mock.patch.object(build, "_committed", return_value={}):
+            self.assertEqual(sorted(build._differences()), sorted(f"{name} is not as it is in the commit" for name in self.NAMES),
+                             "when git cannot give the commit's own contents, a file is not taken on trust")
+
+        # the folder with the other kind of line ending builds the same page, so it is the commit too
+        for name, data in kept.items():
+            (self.repo / name).write_bytes(data.replace(b"\r\n", b"\n"))
+        self.assertEqual(build._differences(), [])
+
+        # and a change that is not a line ending still counts, in either kind of file
+        for name, data in kept.items():
+            (self.repo / name).write_bytes(data + b"# one more line\r\n")
+            self.assertEqual(build._differences(), [f"{name} is not as it is in the commit"])
+            (self.repo / name).write_bytes(data)
+        self.assertEqual(build._differences(), [])
 
     def test_a_file_git_is_told_to_ignore_does_not_count(self):
         (self.repo / "finlib" / "__pycache__").mkdir()

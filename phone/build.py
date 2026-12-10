@@ -125,10 +125,29 @@ def _styles() -> bytes:
     return (look_page.CSS.strip() + "\n" + own).encode("utf-8")
 
 
-def _git(*args: str) -> subprocess.CompletedProcess:
+def _git(*args: str, given: bytes | None = None) -> subprocess.CompletedProcess:
     """git, asked about the checkout this file is in and no other, whatever GIT_DIR and the like say."""
     env = {name: value for name, value in os.environ.items() if not name.startswith("GIT_")}
-    return subprocess.run(["git", *args], cwd=ROOT, capture_output=True, timeout=60, env=env)
+    return subprocess.run(["git", *args], cwd=ROOT, capture_output=True, timeout=60, env=env, input=given)
+
+
+def _committed(names: list[str]) -> dict[str, bytes]:
+    """The contents of the commit's files that git knows by these names. One git cannot give is left out."""
+    asked = _git("cat-file", "--batch", given="\n".join(names).encode("ascii") + b"\n")
+    out, at, found = asked.stdout, 0, {}
+    try:
+        while at < len(out):
+            end = out.index(b"\n", at)
+            about = out[at:end].split(b" ")     # "<name> blob <size>", then the contents and a line end; or "<name> missing"
+            at = end + 1
+            if len(about) == 3:
+                size = int(about[2])
+                if about[1] == b"blob":
+                    found[about[0].decode("ascii")] = out[at:at + size]
+                at += size + 1
+    except ValueError:
+        pass
+    return found
 
 
 def sources() -> dict[str, Path]:
@@ -142,7 +161,10 @@ def _differences() -> list[str] | None:
     the commit's own file. None when that cannot be told.
 
     This reads the files and the commit themselves. `git status` is asked too (_commit), but it can be told to
-    overlook a file: one named in .git/info/exclude, or one marked "assume unchanged"."""
+    overlook a file: one named in .git/info/exclude, or one marked "assume unchanged".
+
+    Line endings do not count, on either side: the page is built with one kind whatever the folder holds (_lf), so
+    a file that differs from the commit's in nothing else builds the same page."""
     listed = _git("ls-tree", "-r", "-z", "HEAD", "--", "finlib", "phone")
     if listed.returncode != 0:
         return None
@@ -154,6 +176,7 @@ def _differences() -> list[str] | None:
     mine = sources()
     found = [f"{name} is in the commit and not in this folder" for name in sorted(committed)
              if re.fullmatch(r"finlib/[^/]+\.py", name) and name not in mine]
+    unsure = {}
     for name, path in mine.items():
         if name not in committed:
             found.append(f"{name} is not in the commit")
@@ -165,8 +188,18 @@ def _differences() -> list[str] | None:
             continue
         # git's own name for a file's contents: a hash of its length and its bytes (sha256 in newer repositories)
         hashed = hashlib.new("sha1" if len(committed[name]) == 40 else "sha256", b"blob %d\0" % len(data) + data).hexdigest()
-        if path.is_symlink() or hashed != committed[name]:
+        if path.is_symlink():
             found.append(f"{name} is not as it is in the commit")
+        elif hashed != committed[name]:
+            unsure[name] = data
+    if unsure:
+        # Not the commit's bytes with one kind of line ending. A commit made on Windows can hold the other kind, so
+        # the commit's own contents are read and compared the way the page is built.
+        theirs = _committed(sorted({committed[name] for name in unsure}))
+        for name, data in unsure.items():
+            contents = theirs.get(committed[name])
+            if contents is None or _lf(contents) != data:
+                found.append(f"{name} is not as it is in the commit")
     return found
 
 

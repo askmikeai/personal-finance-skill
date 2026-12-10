@@ -255,7 +255,6 @@ async function check(engine, where, bigFiles) {
     const elsewhere = [];
     let watching = true;
     page.on("pageerror", (error) => { if (watching) errors.push("page error: " + error.message); });
-    // The page checks its own rules at the start by making a request they must refuse. Some engines log that refusal.
     // The two requests the page makes to check its rules: both are refused, and some engines log each refusal.
     const ownCheck = (text) => text.includes("rules-check") || (text.includes("blob:") && /Content Security Policy/i.test(text));
     page.on("console", (message) => { if (watching && message.type() === "error" && !ownCheck(message.text())) errors.push("console: " + message.text()); });
