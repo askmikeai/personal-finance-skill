@@ -5,7 +5,11 @@
 // Apple's iPhone Simulator. It uses SimpleFIN's made-up demo bank, with a demo token from SimpleFIN's developer
 // page, and it reloads between steps so that what the browser really saved is what the next step finds. It ends by
 // erasing everything. What it saw is listed at the bottom of the page, and ends in PASSED or FAILED.
+//
+// Opened with #accounts, #money or #key after the address, it stops on that screen instead and gets out of the way,
+// so that a person can look at the screen in that browser. What it had saved by then stays until the next run.
 const NOTE = "money-check-drive";
+const LOOK = location.hash.slice(1);
 const state = JSON.parse(sessionStorage.getItem(NOTE) || "null") || { step: 1, lines: [], began: Date.now(), facts: "" };
 
 const box = document.createElement("pre");
@@ -23,6 +27,14 @@ function say(line) {
   state.lines.push(line);
   sessionStorage.setItem(NOTE, JSON.stringify(state));
   draw();
+}
+
+// True when this run was asked to stop on the screen that is showing now.
+function look(name) {
+  if (LOOK !== name) return false;
+  say(`STOPPED to look at "${heading()}". Open the address without #${name} to run to the end.`);
+  box.style.maxHeight = "2.9em";
+  return true;
 }
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -96,6 +108,7 @@ const STEPS = {
     if (!listed) throw new Error("no accounts are listed: " + words().slice(0, 300));
     if (!words().includes("This phone is holding it for now, so that a reload cannot lose it.")) throw new Error("the key is not being held: " + words().slice(0, 300));
     say(`   SimpleFIN's demo bank gave a key and listed ${listed} accounts. The phone is holding the key.`);
+    if (look("accounts")) return;
     next();
   },
   async 2() {
@@ -110,8 +123,10 @@ const STEPS = {
     if (!read) throw new Error("no transactions were read: " + words().slice(0, 300));
     state.facts = read[0];
     say(`   Read: ${read[1]} accounts, ${read[2]} transactions.`);
+    if (look("money")) return;
     await tap("Key and data");
     await onScreen("Key and data");
+    if (look("key")) return;
     await tap("Remember on this phone");
     await until("the page to say it is saved", () => idle() && words().includes("Saved on this phone, together with your bank history."));
     say("   Remember on this phone: the page says the key and the history are saved.");
@@ -150,5 +165,5 @@ draw();
   } catch (error) {
     say(`FAILED at step ${state.step}: ${error && error.message ? error.message : error}`);
   }
-  if (/^(PASSED|FAILED)/.test(state.lines[state.lines.length - 1] || "")) sessionStorage.removeItem(NOTE);   // a reload starts over
+  if (/^(PASSED|FAILED|STOPPED)/.test(state.lines[state.lines.length - 1] || "")) sessionStorage.removeItem(NOTE);   // a reload starts over
 })();
