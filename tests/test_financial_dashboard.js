@@ -5,9 +5,35 @@ const path = require("node:path");
 const test = require("node:test");
 const vm = require("node:vm");
 
-const source = fs.readFileSync(path.join(__dirname, "..", "dashboard", "app.js"), "utf8");
+// A Windows checkout can have \r\n line ends, and the slices below look for "\n".
+const source = fs.readFileSync(path.join(__dirname, "..", "dashboard", "app.js"), "utf8").replace(/\r\n/g, "\n");
 const hero = source.slice(source.indexOf("  function renderHero() {"), source.indexOf("  // ---------- today:"));
 const warnings = source.slice(source.indexOf("  function financialWarnings() {"), source.indexOf("  function renderFinancialWarnings() {"));
+const badges = source.slice(source.indexOf("  function badgeList(s) {"), source.indexOf("  // A letter on the company's colour"));
+const calName = source.slice(source.indexOf("  function calName(e) {"), source.indexOf("\n  }\n", source.indexOf("  function calName(e) {")) + 4);
+
+function badgesFor(s, waste) {
+  const context = { s, state: { data: { waste } }, el: (tag, props = {}) => props, money: value => String(value), shortDate: day => day };
+  vm.runInNewContext(badges + "\nresult = badgeList(s);", context);
+  return Array.from(context.result, b => b.text);   // an array of this realm, for deepEqual
+}
+
+test("a double charge shows on the subscription that bills that account, at its price", () => {
+  const waste = { two_accounts: [], double_charges: [
+    { merchant_key: "app-store", accounts: ["cash"], amount_cents: 1199, date: "2026-10-14", times: 2 }] };
+  const sub = (key, accounts, cents) => ({ key, merchant_key: "app-store", accounts, typical_cents: cents, price_change: null, variable: false });
+  assert.deepEqual(badgesFor(sub("app-store|account:cash|1199", ["cash"], 1199), waste), ["Charged 2× on 2026-10-14"]);
+  assert.deepEqual(badgesFor(sub("app-store|account:cash|2299", ["cash"], 2299), waste), []);   // another plan, at another price
+  assert.deepEqual(badgesFor(sub("app-store|account:card", ["card"], 1199), waste), []);        // another account
+  assert.deepEqual(badgesFor(sub("app-store|account:cash", ["cash"], 499), waste), ["Charged 2× on 2026-10-14"]);   // its only plan
+});
+
+test("a bill whose day has passed says it's late", () => {
+  const context = {};
+  vm.runInNewContext(calName + "\nlate = calName({ name: 'Rent', kind: 'bill', late: true });\nonTime = calName({ name: 'Rent', kind: 'bill' });", context);
+  assert.equal(context.late, "Rent (late)");
+  assert.equal(context.onTime, "Rent");
+});
 
 function render(overrides = {}) {
   const nodes = new Map();

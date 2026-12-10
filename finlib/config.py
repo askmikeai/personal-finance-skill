@@ -228,7 +228,7 @@ def validate(filename: str, value) -> list[str]:
             number(row.get("price"), field + ".price", True)
             stamp(row.get("renews"), field + ".renews")
     elif filename == "today.json":
-        known(value, ("items",))
+        known(value, ("items", "reminders"))
         items = value.get("items") or {}
         require(isinstance(items, dict), "items", "an object")
         for ident, row in items.items():
@@ -236,6 +236,23 @@ def validate(filename: str, value) -> list[str]:
                 known(row, ("title", "why", "detail", "due", "group", "level", "done_label", "link"), f"items.{ident}.")
                 if isinstance(row.get("link"), dict):
                     known(row["link"], ("label", "url"), f"items.{ident}.link.")
+        reminders = value.get("reminders") or {}
+        require(isinstance(reminders, dict), "reminders", "an object")
+        for ident, row in reminders.items():
+            # One reminder that can't be shown is left out with a warning; the rest of the dashboard still works.
+            field = f"reminders.{ident}"
+            if not isinstance(row, dict):
+                warnings.append(f"{filename}: {field} must be an object, so it is left out.")
+                continue
+            known(row, ("date", "title", "why", "detail", "group", "level", "done_label", "link"), field + ".")
+            try:
+                dated = isinstance(row.get("date"), str) and date.fromisoformat(row["date"]) is not None
+            except ValueError:
+                dated = False
+            if not (dated and isinstance(row.get("title"), str)):
+                warnings.append(f"{filename}: {field} needs a 'title' and a 'date' (YYYY-MM-DD), so it is left out.")
+            if isinstance(row.get("link"), dict):
+                known(row["link"], ("label", "url"), field + ".link.")
     return warnings
 
 

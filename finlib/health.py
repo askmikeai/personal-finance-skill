@@ -26,6 +26,27 @@ def _d(s: str) -> date:
     return date.fromisoformat(s)
 
 
+CASH_APP = "Cash App"   # the institution of a Cash App account in config/accounts.json
+
+
+def cash_app_tracked_from(txns: list[dict], accounts) -> str | None:
+    """The first day Cash App's own activity is here (bank sync or an export), or None.
+
+    From that day on, money sent to Cash App is a move between your own accounts: what it bought shows up as
+    spending on the Cash App account, so counting the transfer as well would count it twice.
+    accounts: {id: account} or a list of accounts with an "id"; a Cash App account has the institution "Cash App"."""
+    pairs = accounts.items() if isinstance(accounts, dict) else ((a["id"], a) for a in accounts)
+    ids = {i for i, a in pairs if (a.get("institution") or "").strip().lower() == CASH_APP.lower()}
+    days = [t["date"] for t in txns if t["account_id"] in ids]
+    return min(days) if days else None
+
+
+def sent_to_cash_app(t: dict, bank: set[str], tracked_from: str | None) -> bool:
+    """Money sent from a bank account to Cash App before Cash App's own activity is here: it counts as spending."""
+    return (t["kind"] == "transfer" and t["account_id"] in bank and "CASH APP" in (t.get("description") or "").upper()
+            and (tracked_from is None or t["date"] < tracked_from))
+
+
 def _grade(value: float, warn: float, serious: float, critical: float, higher_is_worse: bool = True) -> str:
     if not higher_is_worse:
         value, warn, serious, critical = -value, -warn, -serious, -critical
@@ -234,6 +255,22 @@ def _occurrences(last: date, cadence: str, today: date, horizon: date):
             yield d
 
 
+LATE_DAYS = 7   # a bill from a bank account that hasn't come out by its day stays on the calendar this long
+
+
+def _late_since(last: date, cadence: str, today: date) -> date | None:
+    """The day a bill was due, when that day has passed with no charge since `last`: a landlord's debit that lands
+    days after the 1st, or a charge the merchant tries again after a decline. Within LATE_DAYS (half the period for
+    weekly and two-weekly ones) it is still coming; later than that it is more likely stopped than late."""
+    due = _step(last, cadence)
+    window = min(LATE_DAYS, STEP_DAYS[cadence] // 2) if cadence in STEP_DAYS else LATE_DAYS
+    return due if 0 < (today - due).days <= window else None
+
+
+def _late_note(due: date) -> str:
+    return f"Due {due:%a}, {due:%b} {due.day} and not at your bank yet, so it can still come out"
+
+
 PAY_SHARE = 0.6   # available minus posted has to be this much of a paycheck to say "it's already in there"
 PENDING_DAYS = 3  # how far past the bank's own date a scheduled item can be and still be the pending one
 
@@ -300,9 +337,13 @@ def _minimum_reflected_in_balance(card: dict, balances: dict) -> bool:
 
 
 def upcoming_bills(cards: list[dict], streams: list[dict], accounts: dict[str, dict], balances: dict,
-                   pay: dict | None, today: date, days: int = 92, transfers=()) -> dict:
+                   pay: dict | None, today: date, days: int = 92, transfers=(), txns=()) -> dict:
     """Everything expected in the next weeks: paydays, card payments, bills from bank accounts and
-    subscriptions charged to cards. Bank-account events carry a running balance."""
+    subscriptions charged to cards. Bank-account events carry a running balance.
+
+    A bill from a bank account that is a few days past its day and hasn't come out yet is still coming, so it is
+    listed today and marked late (rent that lands days after the 1st). `txns` are the transactions the streams came
+    from: a charge from the same merchant on that account since then means it came out after all."""
     horizon = today + timedelta(days=days)
     events = []
 
@@ -339,10 +380,19 @@ def upcoming_bills(cards: list[dict], streams: list[dict], accounts: dict[str, d
             continue
         acct = s["accounts"][0]
         kind = "bill" if accounts.get(acct, {}).get("type") == "bank" else "charge"
-        for d in _occurrences(_d(s["last_date"]), s["cadence"], today, horizon):
-            add(d, s["name"], -s["typical_cents"], acct, kind, s["category"],
-                stream_key=s["key"], status=s.get("status", "review"), varies=s["variable"],
-                is_bill=s.get("group") == "Bills" or (s.get("cancel") or {}).get("type") == "bill")
+        # last_due: the billing day of a charge that went through days late (recurring._last_due)
+        last = _d(s.get("last_due") or s["last_date"])
+        same = dict(stream_key=s["key"], status=s.get("status", "review"), varies=s["variable"],
+                    is_bill=s.get("group") == "Bills" or (s.get("cancel") or {}).get("type") == "bill")
+        late = _late_since(last, s["cadence"], today) if kind == "bill" else None   # a card's data can be weeks old
+        # It may have come out after all at a slightly different price, which puts it in a stream of its own.
+        # A charge at a quite different price (another plan from the same merchant) is a different bill.
+        if late and not any(t["account_id"] == acct and t.get("merchant_key") == s.get("merchant_key")
+                            and t["amount_cents"] < 0 and abs(-t["amount_cents"] - s["typical_cents"]) <= s["typical_cents"] * 0.25
+                            and _d(t["date"]) > _d(s["last_date"]) for t in txns):
+            add(today, s["name"], -s["typical_cents"], acct, kind, _late_note(late), late=True, due_date=late.isoformat(), **same)
+        for d in _occurrences(last, s["cadence"], today, horizon):
+            add(d, s["name"], -s["typical_cents"], acct, kind, s["category"], **same)
 
     if pay:
         d = _d(pay["last_date"])
@@ -421,6 +471,7 @@ def account_outlook(bills: dict, balances: dict, accounts: dict[str, dict], proj
     for acct, balance in held.items():
         items = [{"date": e["date"], "name": e["name"], "kind": e["kind"], "amount_cents": e["amount_cents"],
                   "balance_after_cents": e["balance_after_cents"], "in_balance": bool(e.get("in_balance")), "note": e.get("note") or "",
+                  "late": bool(e.get("late")), "due_date": e.get("due_date"),
                   "before_payday": bool(payday and e["date"] < payday)}
                  for e in cash if e["account_id"] == acct and e["date"] <= until]
         going = [i for i in items if i["amount_cents"] < 0 and not i["in_balance"]]
@@ -434,7 +485,8 @@ def account_outlook(bills: dict, balances: dict, accounts: dict[str, dict], proj
             "out_before_payday_cents": -sum(i["amount_cents"] for i in going if i["before_payday"]) if payday else None,
             "in_cents": sum(i["amount_cents"] for i in items if i["amount_cents"] > 0 and not i["in_balance"]),
             "left_before_payday_cents": first[-1]["balance_after_cents"] if first else balance,
-            "low": {"date": low["date"], "name": low["name"], "kind": low["kind"], "balance_after_cents": low["balance_after_cents"]} if low else None,
+            "low": {"date": low["date"], "name": low["name"], "kind": low["kind"], "balance_after_cents": low["balance_after_cents"],
+                    **({"late": True, "due_date": low["due_date"]} if low["late"] else {})} if low else None,
             "everyday_per_day_cents": (views.get(acct) or {}).get("per_day_cents", 0),
             "expected_before_payday_cents": expected(acct),
         })
@@ -517,7 +569,7 @@ def compute(txns: list[dict], streams: list[dict], accounts_list: list[dict], ca
                 warnings.append(f"{c['name']}: only {c['interest_observations']} recent interest statements observed; enter the APR for a payoff estimate.")
             else:
                 warnings.append(f"{c['name']}: purchase APR is unknown; enter it for a payoff estimate.")
-    bills = upcoming_bills(cards, streams, accounts, balances, pay, today, transfers=transfers)
+    bills = upcoming_bills(cards, streams, accounts, balances, pay, today, transfers=transfers, txns=txns)
 
     gross = round((profile.get("annual_gross_income") or 0) * 100)
     take_home_month = (pay["per_month_cents"] if pay else 0) + other["per_month_cents"]
@@ -627,7 +679,7 @@ def compute(txns: list[dict], streams: list[dict], accounts_list: list[dict], ca
         "cards": cards, "bills": bills,
         "spending": {"per_month_cents": spend_month, "income_per_month_cents": income_month,
                      "history_days": history_days, "history_limited": history_days < full_days},
-        "waste": waste_signals(txns, streams, today),
+        "waste": waste_signals(txns, streams, today, cash_app_tracked_from(txns, accounts_list)),
     }
 
 
@@ -636,8 +688,9 @@ def compute(txns: list[dict], streams: list[dict], accounts_list: list[dict], ca
 DELIVERY = ("uber-eats", "doordash", "food-delivery", "grubhub", "postmates", "instacart")
 
 
-def waste_signals(txns: list[dict], streams: list[dict], today: date) -> list[dict]:
-    """Patterns that usually mean money is leaking. Facts, not judgments: you decide what stays."""
+def waste_signals(txns: list[dict], streams: list[dict], today: date, cash_app_from: str | None = None) -> list[dict]:
+    """Patterns that usually mean money is leaking. Facts, not judgments: you decide what stays.
+    cash_app_from: the first day Cash App's own activity is here, if it is (cash_app_tracked_from)."""
     year_ago = today - timedelta(days=365)
     recent = [t for t in txns if _d(t["date"]) > year_ago]
     out = []
@@ -708,10 +761,14 @@ def waste_signals(txns: list[dict], streams: list[dict], today: date) -> list[di
             "Installment plans (Klarna, Affirm...) stack up on top of card payments.",
             [{"name": n, "total_cents": v} for n, v in _sum_by(bnpl, "merchant")])
 
-    cashapp = [t for t in recent if t["merchant"] == "To your Cash App" and t["amount_cents"] < 0]
+    cashapp = [t for t in recent if t["merchant"] == "To your Cash App" and t["amount_cents"] < 0
+               and (cash_app_from is None or t["date"] < cash_app_from)]
     if cashapp:
         add("cashapp", "warning", "Money moved to Cash App", -sum(t["amount_cents"] for t in cashapp),
-            f"{len(cashapp)} transfers. What you spend from Cash App isn't in this dashboard yet.")
+            f"{len(cashapp)} transfers. What you spend from Cash App isn't in this dashboard yet." if not cash_app_from else
+            f"{len(cashapp)} transfers before {_d(cash_app_from):%b} {_d(cash_app_from).day}, when Cash App's own activity starts here. "
+            "What those paid for isn't in this dashboard.")
+        out[-1]["tracked_from"] = cash_app_from
 
     return out
 

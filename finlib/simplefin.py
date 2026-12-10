@@ -9,8 +9,12 @@ How it works
 Rules this client follows (from SimpleFIN's protocol and developer guide):
   - HTTPS only, certificates verified, and only simplefin.org hosts.
   - The access URL is a secret: it is never printed, logged or put in an error message.
-  - At most a few requests a day (SimpleFIN expects 24 or fewer); each request covers 90 days at most.
+  - At most a few requests a day (SimpleFIN expects 24 or fewer); each request covers 45 days at most, and a
+    longer look back (a newly linked account's history, catching up after a long gap) is split into several.
   - Messages SimpleFIN returns are shown to you.
+
+Some feeds show a declined card charge as if it went through (Cash App does, with nothing to tell them apart).
+For those, the same charge tried again within a few days counts once: see declined_tries().
 """
 from __future__ import annotations
 
@@ -37,7 +41,12 @@ ACCESS_FILE = "simplefin_access"            # data/: POSIX mode 0600 or Windows 
 SNAPSHOT_FILE = "simplefin_accounts.json"   # data/: accounts and messages from the last fetch (no secrets)
 MAP_FILE = "simplefin_map.json"             # config/: which SimpleFIN account is which of yours
 SYNC_DAYS = 40                               # SimpleFIN recommends 45 days or fewer per request
-MAX_SYNC_DAYS = 86                           # and refuses more than 90; used only to catch up after a long gap
+MAX_SYNC_DAYS = 86                           # the longest look back (SimpleFIN keeps about 90 days): a newly linked
+                                             # account's history, or catching up after a long gap
+REQUEST_DAYS = 45                            # a longer look back is split into requests this long
+RETRY_DAYS = 10                              # a merchant tries a declined card charge again within days
+RETRY_MIN_CENTS = 500                        # small repeats (parking, transit) are usually real, so they all count
+LISTS_DECLINED_TRIES = ("cash app",)         # feeds that show declined card tries as if they went through
 MIN_GAP = timedelta(minutes=30)             # between two automatic syncs
 FORCED_GAP = timedelta(minutes=10)          # between two "Sync now" clicks
 DAILY_CAP = 12                              # requests a day; SimpleFIN expects 24 or fewer
@@ -465,14 +474,73 @@ def _remap_history(conn, identity: str, target: str) -> None:
             conn.execute("UPDATE transactions SET account_id = ? WHERE id = ?", (target, row["id"]))
 
 
+def lists_declined_tries(acct: dict) -> bool:
+    """True for feeds that show a declined card charge as if it went through (Cash App)."""
+    org = (acct.get("org") or "").lower()
+    return any(name in org for name in LISTS_DECLINED_TRIES)
+
+
+def declined_tries(txns: list[dict]) -> set[str]:
+    """Ids of card tries that most likely failed.
+
+    A merchant whose charge is declined tries the same amount again a few days later, until it goes through or
+    it gives up. So the same description and amount within RETRY_DAYS of the previous try is one charge, and the
+    last try is the one that counts (an earlier one can't be the real charge, or the merchant would have stopped).
+    A steady weekly charge stays a charge each week, and small repeats (under RETRY_MIN_CENTS) all count."""
+    groups: dict[tuple[str, int], list[dict]] = defaultdict(list)
+    for t in txns:
+        if t["amount_cents"] <= -RETRY_MIN_CENTS:
+            groups[(" ".join(t["description"].upper().split()), t["amount_cents"])].append(t)
+    out: set[str] = set()
+    for items in groups.values():
+        items.sort(key=lambda t: (t["date"], t["id"]))
+        chains = [[items[0]]]
+        for t in items[1:]:
+            if (date.fromisoformat(t["date"]) - date.fromisoformat(chains[-1][-1]["date"])).days <= RETRY_DAYS:
+                chains[-1].append(t)
+            else:
+                chains.append([t])
+        for chain in chains:
+            gaps = [(date.fromisoformat(b["date"]) - date.fromisoformat(a["date"])).days for a, b in zip(chain, chain[1:])]
+            weekly = len(gaps) >= 2 and all(6 <= g <= 8 for g in gaps)
+            if gaps and not weekly:
+                out.update(t["id"] for t in chain[:-1])
+    return out
+
+
+def _sfin_uid(identity: str, txn_id: str) -> str:
+    return hashlib.sha256(json.dumps(["simplefin", identity, txn_id], separators=(",", ":")).encode()).hexdigest()
+
+
+def _forget_declined(conn, my_id: str, acct: dict, identity: str, ids: set[str]) -> None:
+    """Take out tries that an earlier sync brought in before the merchant tried again. Only rows that came from
+    the bank feed alone: a row a CSV also has stays as the CSV has it."""
+    for txn_id in sorted(ids):
+        rows = conn.execute("SELECT t.id FROM transaction_sources s JOIN transactions t ON t.id = s.transaction_id "
+                            "WHERE s.source_uid = ? AND t.account_id = ?", ("sfin:" + _sfin_uid(identity, txn_id), my_id)).fetchall()
+        if not rows and acct.get("id_is_unique", True):   # stored by an earlier version, before transaction_sources
+            legacy_uid = hashlib.sha1(f"sfin|{acct['id']}|{txn_id}".encode()).hexdigest()
+            rows = conn.execute("SELECT id FROM transactions WHERE uid = ? AND account_id = ? AND source_file LIKE 'simplefin:%'",
+                                (legacy_uid, my_id)).fetchall()
+        for (row_id,) in rows:
+            if not conn.execute("SELECT 1 FROM transaction_sources WHERE transaction_id = ? AND source_type = 'csv'",
+                                (row_id,)).fetchone():
+                conn.execute("DELETE FROM transactions WHERE id = ?", (row_id,))
+
+
 def import_account(conn, my_id: str, acct: dict, entry: dict, today: date | None = None, account_type: str = "bank") -> dict:
     _check_currency(acct)
     identity = _identity(acct)
     _remap_history(conn, identity, my_id)
     latest = ((today or date.today()) + timedelta(days=1)).isoformat()
     txns = [t for t in acct["transactions"] if t["date"] <= latest]   # nothing dated in the future
+    declined = declined_tries(txns) if lists_declined_tries(acct) else set()
+    if declined:
+        # a try that an earlier sync brought in, before the merchant tried again, comes out too
+        _forget_declined(conn, my_id, acct, identity, declined)
+        txns = [t for t in txns if t["id"] not in declined]
     if not txns:
-        return {"added": 0, "already_here": 0}
+        return {"added": 0, "already_here": 0, "declined": len(declined)}
     lo = (date.fromisoformat(min(t["date"] for t in txns)) - timedelta(days=MATCH_DAYS)).isoformat()
     hi = (date.fromisoformat(max(t["date"] for t in txns)) + timedelta(days=MATCH_DAYS)).isoformat()
     existing = _csv_rows(conn, my_id, lo, hi)
@@ -486,7 +554,7 @@ def import_account(conn, my_id: str, acct: dict, entry: dict, today: date | None
     added = 0
     source = f"simplefin:{acct['org']} {acct['name']}".strip()[:120]
     for t in sorted(txns, key=lambda row: row["date"]):
-        uid = hashlib.sha256(json.dumps(["simplefin", identity, t["id"]], separators=(",", ":")).encode()).hexdigest()
+        uid = _sfin_uid(identity, t["id"])
         source_uid = "sfin:" + uid
         stored = conn.execute("SELECT t.id, t.source_file FROM transaction_sources s JOIN transactions t ON t.id = s.transaction_id "
                               "WHERE s.source_uid = ?", (source_uid,)).fetchone()
@@ -527,7 +595,7 @@ def import_account(conn, my_id: str, acct: dict, entry: dict, today: date | None
              source))
         added += cur.rowcount
         conn.execute("INSERT INTO transaction_sources VALUES(?, ?, 'simplefin', ?)", (source_uid, cur.lastrowid, identity))
-    return {"added": added, "already_here": paired}
+    return {"added": added, "already_here": paired, "declined": len(declined)}
 
 
 def _invalidate_previous_balances(balances: dict, cards: dict, pairs: list[tuple[dict, dict, dict]]) -> None:
@@ -663,6 +731,50 @@ def _save_snapshot(data_dir: Path, accounts: list[dict], messages: list[dict]) -
         "accounts": [{k: v for k, v in a.items() if k != "transactions"} | {"transactions": len(a["transactions"])} for a in accounts]})
 
 
+def _windows(start: date, end: date) -> list[tuple[date, date]]:
+    """[start, end) in requests of at most REQUEST_DAYS days, oldest first."""
+    out: list[tuple[date, date]] = []
+    while start < end:
+        out.append((start, min(end, start + timedelta(days=REQUEST_DAYS))))
+        start = out[-1][1]
+    return out
+
+
+def _fetch_windows(fetcher, access: str, windows: list[tuple[date, date]]) -> tuple[list[dict], list[dict]]:
+    """One request per window: transactions from all of them, balances and pending items from the newest."""
+    merged: dict[str, dict] = {}
+    messages: list[dict] = []
+    for start, end in windows:
+        accounts, msgs = normalize(fetcher(access, start, end, False))
+        for a in accounts:
+            key = _identity(a)
+            if key in merged:
+                newer = {t["id"] for t in a["transactions"]}
+                a["transactions"] = [t for t in merged[key]["transactions"] if t["id"] not in newer] + a["transactions"]
+            merged[key] = a
+        messages += [m for m in msgs if m not in messages]
+    return list(merged.values()), messages
+
+
+def _has_csv_rows(conn, account_id: str) -> bool:
+    return conn.execute("SELECT 1 FROM transactions t JOIN transaction_sources s ON s.transaction_id = t.id "
+                        "WHERE t.account_id = ? AND s.source_type = 'csv' LIMIT 1", (account_id,)).fetchone() is not None
+
+
+def _history_wanted(conn, mapping: dict) -> set[str]:
+    """Your accounts, newly matched to a SimpleFIN account, that no CSV has filled: their next sync looks back
+    MAX_SYNC_DAYS once. One with CSV history doesn't need it (its older rows would only be more to pair up)."""
+    out = set()
+    for entry in mapping.values():
+        if not entry.get("load_history"):
+            continue
+        if entry.get("account") in (None, "skip") or _has_csv_rows(conn, entry["account"]):
+            entry.pop("load_history", None)
+        else:
+            out.add(entry["account"])
+    return out
+
+
 def sync(conn, data_dir: Path, config_dir: Path, rules_path: Path, *, force: bool = False, auto: bool = False,
          today: date | None = None, fetcher=fetch) -> dict:
     """Pull recent transactions and balances. Safe to call often: it refuses to hit SimpleFIN more than every 30 minutes."""
@@ -685,17 +797,20 @@ def sync(conn, data_dir: Path, config_dir: Path, rules_path: Path, *, force: boo
     used = int(db.get_meta(conn, used_key) or 0)
     if used >= DAILY_CAP:
         return {"skipped": True, "reason": "That's enough checks for today. SimpleFIN allows about 24 a day, and your banks update about once a day."}
-    db.set_meta(conn, used_key, str(used + 1))
-    db.set_meta(conn, "simplefin_matches_changed", "0")
-    conn.commit()
     days = SYNC_DAYS
     if last and db.get_meta(conn, "simplefin_synced_once"):   # catch up if the last good sync was long ago
         days = min(MAX_SYNC_DAYS, max(SYNC_DAYS, (today - datetime.fromisoformat(last).date()).days + 7))
-    start = today - timedelta(days=days)
-    accounts, messages = normalize(fetcher(access, start, today + timedelta(days=2), False))
+    usual = today - timedelta(days=days)
+    mapping = load_map(config_dir)
+    history = _history_wanted(conn, mapping)
+    start = today - timedelta(days=MAX_SYNC_DAYS) if history else usual
+    windows = _windows(start, today + timedelta(days=2))
+    db.set_meta(conn, used_key, str(used + len(windows)))   # a long look back may go one past the cap; SimpleFIN allows 24
+    db.set_meta(conn, "simplefin_matches_changed", "0")
+    conn.commit()
+    accounts, messages = _fetch_windows(fetcher, access, windows)
     _save_snapshot(data_dir, accounts, messages)
 
-    mapping = load_map(config_dir)
     mine = {a["id"]: a for a in my_accounts(config_dir)}
     guesses = suggest(accounts, list(mine.values()), _skip_digits(config_dir))
     _prepare_mapping(mapping, accounts, guesses)
@@ -715,9 +830,15 @@ def sync(conn, data_dir: Path, config_dir: Path, rules_path: Path, *, force: boo
             continue
         conn.execute("INSERT OR IGNORE INTO accounts(id, name, institution, type, folder) VALUES(?, ?, ?, ?, ?)",
                      (target, mine[target]["name"], mine[target].get("institution", ""), mine[target]["type"], mine[target].get("folder")))
+        if target not in history and start < usual:   # the longer look back was for the newly linked accounts only
+            a = {**a, "transactions": [t for t in a["transactions"] if t["date"] >= usual.isoformat()]}
         res = import_account(conn, target, a, entry, today, mine[target].get("type", "bank"))
         results.append({"account_id": target, **res})
         pairs.append((a, mine[target], entry))
+    loaded = history & {m["id"] for _, m, _ in pairs}
+    for entry in mapping.values():
+        if entry.get("account") in loaded:
+            entry.pop("load_history", None)
     save_map(config_dir, mapping)
     if pairs:
         _apply_balances(config_dir, pairs, today)
@@ -729,7 +850,8 @@ def sync(conn, data_dir: Path, config_dir: Path, rules_path: Path, *, force: boo
     messages += currency_messages + _remap_messages(config_dir)
     summary = {"skipped": False, "added": sum(r["added"] for r in results), "already_here": sum(r["already_here"] for r in results),
                "accounts": len(pairs), "skipped_accounts": len(currency_messages), "unmatched": unmatched,
-               "messages": messages, "at": now.isoformat()}
+               "messages": messages, "at": now.isoformat(),
+               "declined": sum(r.get("declined", 0) for r in results), "history_loaded": len(loaded)}
     db.set_meta(conn, "simplefin_last_result", json.dumps(summary))
     conn.commit()
     return summary
@@ -780,6 +902,10 @@ def set_matches(config_dir: Path, choices: dict[str, str]) -> None:
                 entry.setdefault("previous_account", entry["account"])
             entry.pop("amount_sign", None)
             entry.pop("balance_sign", None)
+            if target == "skip":
+                entry.pop("load_history", None)
+            else:
+                entry["load_history"] = True   # the next sync brings its older history too, when no CSV has it
         entry["account"] = target
     taken = [e["account"] for e in mapping.values() if e.get("account") not in (None, "skip")]
     if len(taken) != len(set(taken)):

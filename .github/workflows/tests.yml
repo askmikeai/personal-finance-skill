@@ -32,7 +32,8 @@ jobs:
         run: node --test tests/test_financial_dashboard.js tests/test_sync_messages.js
 
   browser:
-    runs-on: ubuntu-latest
+    # Not ubuntu-latest: on the newest 26.04 runner image, Playwright's system packages could not be installed.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

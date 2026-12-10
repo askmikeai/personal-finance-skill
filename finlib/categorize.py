@@ -123,8 +123,11 @@ _RULES: list[tuple[str, str, str]] = [
     (r"\bX\.AI\b|\bXAI\b|\bGROK\b", "Grok", "AI Tools"),
     (r"RUNWAY ?ML|RUNWAYML|\bSUNO\b|\bUDIO\b|CHARACTER\.AI|\bPOE\b|HUGGING ?FACE|REPLICATE|TOGETHER\.AI|TOGETHER AI|\bGROQ\b|HEYGEN|SYNTHESIA|DESCRIPT|OTTER\.AI|FIREFLIES|JASPER|LOVABLE|STACKBLITZ|BOLT\.NEW|WINDSURF|CODEIUM|COGNITION|LEONARDO\.AI|KREA|PIKA|IDEOGRAM", "AI tool", "AI Tools"),
     # apps and software
-    (r"APPLE\.COM/BILL|APPLE\.COM BILL|ITUNES\.COM|APPLE SERVICES", "Apple (App Store & iCloud)", "Apps & Software"),
+    (r"APPLE\.?\s?COM/?\s?BILL|ITUNES\.COM|APPLE SERVICES", "Apple (App Store & iCloud)", "Apps & Software"),   # Cash App: "APPLE COM BILL"
     (r"CAPCUT", "CapCut", "Apps & Software"),
+    (r"WETRANSFER", "WeTransfer", "Apps & Software"),
+    (r"PADDLE\.NET\W*TIMING", "Timing", "Apps & Software"),
+    (r"PADDLE\.NET", "Paddle", "Apps & Software"),          # sells many apps: the description names which
     (r"HOSTINGER", "Hostinger", "Apps & Software"),
     (r"HETZNER", "Hetzner", "Apps & Software"),
     (r"LUCID SOFTWARE", "Lucid", "Apps & Software"),

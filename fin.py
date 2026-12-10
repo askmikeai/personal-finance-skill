@@ -113,6 +113,10 @@ def cmd_sync(args) -> None:
         print(out["reason"])
         return
     print(f"{out['added']} new transactions from {out['accounts']} accounts ({out['already_here']} were already here).")
+    if out.get("history_loaded"):
+        print(f"Brought in the older history (up to {simplefin.MAX_SYNC_DAYS} days) of {out['history_loaded']} newly linked account(s).")
+    if out.get("declined"):
+        print(f"Left out {out['declined']} declined card tries (Cash App lists them as if they went through).")
     if out["unmatched"]:
         print(f"{out['unmatched']} bank accounts still need matching in the dashboard.")
     for m in out["messages"]:

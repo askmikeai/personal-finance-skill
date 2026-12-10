@@ -15,7 +15,7 @@ import base64  # noqa: E402
 import json  # noqa: E402
 import stat  # noqa: E402
 
-from finlib import actions, brief, budget, cancel_guide, counseling, db, demo, forecast, health, importer, quadrants, report, simplefin  # noqa: E402
+from finlib import actions, brief, budget, cancel_guide, counseling, db, demo, forecast, health, importer, quadrants, recurring, report, simplefin  # noqa: E402
 from finlib.parsers import RawTxn  # noqa: E402
 from finlib.categorize import classify  # noqa: E402
 from finlib.parsers import parse_file, parse_money  # noqa: E402
@@ -80,6 +80,13 @@ class Categories(unittest.TestCase):
     def test_bills(self):
         self.assertEqual(classify("ANTHROPIC SAN FRANCISCO CA", -10000, "pnc", "credit")[2], "Claude")
         self.assertEqual(classify("GEICO *AUTO 800-841-3000 DC", -14200, "bofa", "credit")[2], "Insurance")
+
+    def test_apps_sold_through_paddle_and_cash_app_wording(self):
+        self.assertEqual(classify("PADDLE.NET* TIMING", -1700, "card", "credit")[:3], ("Timing", "timing", "Apps & Software"))
+        self.assertEqual(classify("PADDLE.NET* OTHERAPP", -500, "card", "credit")[1], "paddle")   # Paddle sells many apps
+        self.assertEqual(classify("WETRANSFER", -2300, "card", "credit")[1], "wetransfer")
+        for wording in ("APPLE.COM/BILL", "APPLE COM BILL Cash Card"):                      # the second is Cash App's
+            self.assertEqual(classify(wording, -799, "cash", "bank")[1:3], ("apple-app-store-icloud", "Apps & Software"))
 
     def test_dashboard_override_wins(self):
         out = classify("ZELLE TO JORDAN LEE ON 11/01 REF # PP0", -215000, "wf", "bank", overrides={"zelle-to-jordan-lee": "Rent"})
@@ -308,6 +315,32 @@ class MoneyHealth(unittest.TestCase):
         self.assertEqual(build()["renew"], "iCloud+ 2TB renews Thu, Dec 10 for $9.99. Keep it?")   # somebody else's name keeps its spelling
         self.assertEqual(build(name="Alex")["renew"], "Alex, iCloud+ 2TB renews Thu, Dec 10 for $9.99. Keep it?")
 
+    def test_your_own_reminder_shows_from_its_date(self):
+        link = {"label": "Open the bank", "url": "https://bank.example.com/activity"}
+        cfg = {"reminders": {
+            "deposit": {"date": "2027-01-20", "title": "{name}, check that the deposit came back", "why": "The landlord said 30 days.",
+                        "detail": "Look for a deposit from the landlord.", "link": link, "done_label": "It came back"},
+            "odd": {"date": "2027-01-20", "title": "Odd one", "group": "later", "level": "ok", "why": 7,
+                    "link": {"label": "x", "url": "http://example.com"}},
+            "no-date": {"date": "next week", "title": "x"}, "no-title": {"date": "2027-01-20"}, "not-an-object": "x"}}
+        self.assertEqual(actions.reminders(cfg, date(2027, 1, 19), "Alex"), [])                 # not before its date
+        acts = actions.reminders(cfg, date(2027, 1, 25), "Alex")                                # still there after it, until marked done
+        self.assertEqual([a["id"] for a in acts], ["reminder:deposit", "reminder:odd"])
+        a, odd = acts
+        self.assertEqual((a["group"], a["level"], a["kind"], a["due"], a["title"], a["why"], a["detail"], a["link"], a["done_label"]),
+                         ("now", "serious", "task", "2027-01-20", "Alex, check that the deposit came back", "The landlord said 30 days.",
+                          "Look for a deposit from the landlord.", link, "It came back"))
+        # a value that doesn't fit falls back to the default or is left out
+        self.assertEqual((odd["group"], odd["level"], odd["why"], odd["detail"], odd["link"]), ("now", "serious", "", None, None))
+        self.assertNotIn("done_label", odd)
+        self.assertEqual(actions.reminders(cfg, date(2027, 1, 20))[0]["title"], "Check that the deposit came back")   # no first name
+        # your wording under "items" applies to a reminder too, as to any other Today item
+        cfg["items"] = {"reminder:deposit": {"title": "Reworded", "level": "warning"}}
+        a = next(x for x in actions.apply_changes(actions.reminders(cfg, date(2027, 1, 20)), cfg) if x["id"] == "reminder:deposit")
+        self.assertEqual((a["title"], a["level"]), ("Reworded", "warning"))
+        for broken in (None, {}, {"reminders": ["not", "an", "object"]}):
+            self.assertEqual(actions.reminders(broken, date(2027, 1, 20)), [])
+
     def test_your_own_wording_leaves_the_name_out_when_there_is_none(self):
         self.assertEqual(actions.fill_name("{name}, call the bank", "Alex"), "Alex, call the bank")
         self.assertEqual(actions.fill_name("{name}, call the bank"), "Call the bank")
@@ -483,6 +516,32 @@ class Budgeting(unittest.TestCase):
         self.assertNotIn("Rent", rows)                                               # bills and fees are not flexible spending
         self.assertEqual((b["bills_cents"], b["card_payments_cents"], b["room_cents"]), (250000, 29000, 520000 - 250000 - 29000))
         self.assertEqual((b["limit_total_cents"], b["limits_set"], b["over"], b["spent_total_cents"]), (30000, 2, [], 11000))
+
+    def test_money_sent_to_cash_app_counts_once_cash_app_is_here(self):
+        accounts = {"chk": {"type": "bank"}, "cash": {"type": "bank", "institution": "Cash App"}, "card": {"type": "credit"}}
+        sent = "MONEY TRANSFER AUTHORIZED ON 11/01 CASH APP*ALEX"
+        t = lambda day, cents, cat, acct="chk", kind="spend", desc="", merchant="": {  # noqa: E731
+            "date": day, "amount_cents": cents, "category": cat, "account_id": acct, "kind": kind, "description": desc,
+            "merchant": merchant or desc, "merchant_key": (merchant or desc).lower()}
+        txns = [t("2026-11-03", -4500, "Transfer", kind="transfer", desc=sent, merchant="To your Cash App"),   # before Cash App is here
+                t("2026-11-06", -1350, "Shopping", "cash", desc="BOOKSHOP Cash Card"),                       # Cash App's own activity starts
+                t("2026-11-17", -4500, "Transfer", kind="transfer", desc=sent, merchant="To your Cash App"),   # now a move between your accounts
+                t("2026-11-17", 4500, "Transfer", "cash", kind="transfer", desc="Add Cash Deposits")]
+        self.assertEqual(health.cash_app_tracked_from(txns, accounts), "2026-11-06")
+        self.assertEqual(health.cash_app_tracked_from(txns, [{"id": "cash", "institution": "cash app"}]), "2026-11-06")
+        self.assertIsNone(health.cash_app_tracked_from(txns, {"chk": {"type": "bank"}}))
+        rows = {r["category"]: r for r in budget.monthly(txns, [], [], accounts, 0, {}, date(2026, 12, 3))["rows"]}
+        self.assertEqual((rows["Cash App"]["last_month_cents"], rows["Shopping"]["last_month_cents"]), (4500, 1350))
+        waste = {w["key"]: w for w in health.waste_signals(txns, [], date(2026, 12, 3), "2026-11-06")}
+        self.assertEqual((waste["cashapp"]["total_cents"], waste["cashapp"]["tracked_from"]), (4500, "2026-11-06"))
+        self.assertIn("before Nov 6", waste["cashapp"]["detail"])
+        self.assertEqual(health.waste_signals(txns, [], date(2026, 12, 3))[0]["total_cents"], 9000)   # not linked: every transfer counts
+        # the "export your Cash App activity" to-do is only for when Cash App isn't here
+        h = {"bills": {"events": [], "shortfalls": []}, "cards": [], "waste": [waste["cashapp"]],
+             "debt": {"total_cents": 0, "limits_cents": 0, "monthly_interest_cents": 0}}
+        self.assertNotIn("data:cashapp", [a["id"] for a in actions.build(h, accounts, {}, {"accounts": {}}, [], {}, date(2026, 12, 3))])
+        h["waste"] = health.waste_signals(txns, [], date(2026, 12, 3))
+        self.assertIn("data:cashapp", [a["id"] for a in actions.build(h, accounts, {}, {"accounts": {}}, [], {}, date(2026, 12, 3))])
 
     def test_limits_are_saved_merged_and_checked(self):
         cfg = Path(tempfile.mkdtemp())
@@ -808,6 +867,311 @@ class BankSync(unittest.TestCase):
         added = importer.insert_transactions(self.conn, "chk", [RawTxn("2026-12-02", "ONLINE TRANSFER FROM FIDELITY", 100000),
                                                                 RawTxn("2026-12-03", "STARBUCKS", -650)], "Checking/b.csv")
         self.assertEqual(added, 1)
+
+    # Cash App lists a declined card try as if it went through, and a newly linked account has no history here yet.
+    CASH_ROWS = [("g1", "2026-11-16", -41.75, "CORNER GYM Cash Card"), ("g2", "2026-11-16", -41.75, "CORNER GYM Cash Card"),
+                 ("g3", "2026-11-16", -41.75, "CORNER GYM Cash Card"), ("g4", "2026-11-19", -41.75, "CORNER GYM Cash Card"),
+                 ("w1", "2026-11-04", -16, "MEAL KIT Cash Card"), ("w2", "2026-11-11", -16, "MEAL KIT Cash Card"),
+                 ("w3", "2026-11-18", -16, "MEAL KIT Cash Card"),
+                 ("p1", "2026-11-21", -2.65, "BIKE SHARE Cash Card"), ("p2", "2026-11-21", -2.65, "BIKE SHARE Cash Card"),
+                 ("d1", "2026-11-22", 45, "Add Cash Deposits"), ("d2", "2026-11-23", 45, "Add Cash Deposits"),
+                 ("e1", "2026-09-19", -7, "PUZZLE APP Cash Card")]
+    BANK_ROWS = [("b1", "2026-11-23", -38, "DANCE CLASS"), ("b2", "2026-11-24", -38, "DANCE CLASS"), ("b0", "2026-09-21", -61.40, "AN OLD ONE")]
+
+    def cash_app_setup(self):
+        cfg = json.loads((self.cfg / "accounts.json").read_text())
+        cfg["accounts"].append({"folder": "Cash App", "id": "cash", "name": "Cash App card", "institution": "Cash App", "type": "bank"})
+        (self.cfg / "accounts.json").write_text(json.dumps(cfg))
+        simplefin.set_matches(self.cfg, {"C1": "cash", "A1": "chk"})
+        self.calls = []
+
+    def cash_app_fetcher(self, extra=()):
+        def fetch(access, start, end, balances_only):
+            self.calls.append((start, end))
+            rows = lambda listed: [{"id": i, "posted": _ts(day), "amount": f"{amt:.2f}", "description": desc}  # noqa: E731
+                                   for i, day, amt, desc in listed if start.isoformat() <= day < end.isoformat()]
+            return {"connections": [{"conn_id": "c3", "name": "Cash App", "org_name": "Cash App", "sfin_url": "x"},
+                                    {"conn_id": "c1", "name": "Example Bank - Alex", "org_name": "Example Bank", "sfin_url": "x"}],
+                    "accounts": [{"id": "C1", "conn_id": "c3", "name": "Cash", "currency": "USD", "balance": "28.00",
+                                  "available-balance": "28.00", "balance-date": _ts("2026-12-02"), "transactions": rows(self.CASH_ROWS + list(extra))},
+                                 {"id": "A1", "conn_id": "c1", "name": "EVERYDAY CHECKING ...1111", "currency": "USD", "balance": "100.00",
+                                  "balance-date": _ts("2026-12-02"), "transactions": rows(self.BANK_ROWS)}]}
+        return fetch
+
+    def rows_like(self, account_id, text):
+        return [(r["date"], r["amount_cents"]) for r in self.conn.execute(
+            "SELECT date, amount_cents FROM transactions WHERE account_id = ? AND description LIKE ? ORDER BY date", (account_id, f"%{text}%"))]
+
+    def test_declined_cash_app_tries_count_once(self):
+        self.cash_app_setup()
+        out = simplefin.sync(self.conn, self.data, self.cfg, self.cfg / "rules.json", today=date(2026, 12, 2), fetcher=self.cash_app_fetcher())
+        self.assertEqual(out["declined"], 3)
+        self.assertEqual(self.rows_like("cash", "CORNER GYM"), [("2026-11-19", -4175)])     # three declined tries, then the one that went through
+        self.assertEqual(len(self.rows_like("cash", "MEAL KIT")), 3)                         # a steady weekly charge is real each week
+        self.assertEqual(len(self.rows_like("cash", "BIKE SHARE")), 2)                          # small repeats all count
+        self.assertEqual(len(self.rows_like("cash", "Add Cash")), 2)
+        self.assertEqual(len(self.rows_like("chk", "DANCE CLASS")), 2)                        # other banks list only what went through
+        # the merchant tries again later: the try kept last time was declined too
+        db.set_meta(self.conn, "simplefin_last_sync", "2026-12-01T00:00:00")
+        simplefin.sync(self.conn, self.data, self.cfg, self.cfg / "rules.json", today=date(2026, 12, 2),
+                       fetcher=self.cash_app_fetcher(extra=[("g5", "2026-11-22", -41.75, "CORNER GYM Cash Card")]))
+        self.assertEqual(self.rows_like("cash", "CORNER GYM"), [("2026-11-22", -4175)])
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM transaction_sources s LEFT JOIN transactions t ON t.id = s.transaction_id "
+                                           "WHERE t.id IS NULL").fetchone()[0], 0)   # nothing left pointing at a removed row
+
+    def test_a_try_that_a_csv_also_lists_stays(self):
+        # the feed's clean-up takes out only rows the feed alone brought in: a row a CSV also has is the CSV's
+        self.cash_app_setup()
+        self.conn.execute("INSERT INTO accounts(id, name, institution, type, folder) VALUES('cash', 'Cash App card', 'Cash App', 'bank', 'Cash App')")
+        importer.insert_transactions(self.conn, "cash", [RawTxn("2026-11-16", "CORNER GYM Cash Card", -4175)], "Cash App/a.csv")
+        self.CASH_ROWS = [r for r in BankSync.CASH_ROWS if r[0] == "g1"]
+        simplefin.sync(self.conn, self.data, self.cfg, self.cfg / "rules.json", today=date(2026, 12, 2), fetcher=self.cash_app_fetcher())
+        self.assertEqual(self.rows_like("cash", "CORNER GYM"), [("2026-11-16", -4175)])      # the feed's row paired with the CSV's
+        self.CASH_ROWS = [r for r in BankSync.CASH_ROWS if r[0] in ("g1", "g4")]
+        db.set_meta(self.conn, "simplefin_last_sync", "2026-12-01T00:00:00")
+        out = simplefin.sync(self.conn, self.data, self.cfg, self.cfg / "rules.json", today=date(2026, 12, 2), fetcher=self.cash_app_fetcher())
+        self.assertEqual(out["declined"], 1)
+        self.assertEqual(self.rows_like("cash", "CORNER GYM"), [("2026-11-16", -4175), ("2026-11-19", -4175)])
+
+    def test_a_newly_linked_account_brings_its_older_history_once(self):
+        self.cash_app_setup()
+        out = simplefin.sync(self.conn, self.data, self.cfg, self.cfg / "rules.json", today=date(2026, 12, 2), fetcher=self.cash_app_fetcher())
+        self.assertEqual(out["history_loaded"], 1)
+        self.assertEqual(self.calls[0][0], date(2026, 9, 7))                                 # 86 days back
+        self.assertTrue(all((end - start).days <= simplefin.REQUEST_DAYS for start, end in self.calls))
+        self.assertEqual(len(self.calls), 2)
+        self.assertEqual(db.get_meta(self.conn, "simplefin_requests_2026-12-02"), "2")
+        self.assertEqual(self.rows_like("cash", "PUZZLE APP"), [("2026-09-19", -700)])
+        self.assertEqual(self.rows_like("chk", "AN OLD ONE"), [])                            # its CSVs already cover that time
+        self.assertFalse(any(e.get("load_history") for e in simplefin.load_map(self.cfg).values()))
+        db.set_meta(self.conn, "simplefin_last_sync", "2026-12-01T00:00:00")
+        out = simplefin.sync(self.conn, self.data, self.cfg, self.cfg / "rules.json", today=date(2026, 12, 2), fetcher=self.cash_app_fetcher())
+        self.assertEqual(self.calls[2:], [(date(2026, 10, 23), date(2026, 12, 4))])         # then the usual 40 days, one request
+        self.assertEqual(out["history_loaded"], 0)
+
+    def test_choosing_dont_import_drops_the_history_request(self):
+        self.cash_app_setup()
+        simplefin.set_matches(self.cfg, {"C1": "skip"})
+        simplefin.sync(self.conn, self.data, self.cfg, self.cfg / "rules.json", today=date(2026, 12, 2), fetcher=self.cash_app_fetcher())
+        self.assertEqual(self.calls, [(date(2026, 10, 23), date(2026, 12, 4))])
+        self.assertEqual(self.rows_like("cash", ""), [])
+
+
+class MovedSubscriptions(unittest.TestCase):
+    """A subscription is scheduled on the account it bills now, its late or retried charges keep its billing day,
+    and what was saved for it before still counts."""
+
+    def txn(self, day, cents, acct, merchant="Corner Gym", key="corner-gym", category="Memberships"):
+        return {"date": day, "amount_cents": -cents, "merchant": merchant, "merchant_key": key,
+                "category": category, "kind": "spend", "account_id": acct}
+
+    def shop(self, *accts):
+        """A purchase on Dec 4 on each account, so the data on it is newer than its subscriptions."""
+        return [self.txn("2026-12-04", 1200, a, "Shop", "shop", "Groceries") for a in accts]
+
+    def test_a_subscription_that_moved_is_scheduled_on_the_new_account(self):
+        # billed the card on the 22nd, then the bank account: in November tried on the 22nd and, when declined, again days later
+        txns = [self.txn(f"2026-{m:02d}-22", 4175, "card") for m in range(5, 10)]
+        txns += [self.txn("2026-10-23", 4175, "chk"), self.txn("2026-11-26", 4175, "chk")] + self.shop("card", "chk")
+        streams = recurring.detect(txns)
+        self.assertEqual([s["key"] for s in streams], ["corner-gym|account:chk"])   # no stopped leftover on the card
+        s = streams[0]
+        self.assertEqual((s["accounts"][0], s["count"], s["stopped"]), ("chk", 7, False))
+        self.assertEqual(s["legacy_keys"], ["corner-gym", "corner-gym|4175", "corner-gym|account:card"])
+        # Nov 26 retried the Nov 22 try: the next one is Dec 22, not a month after Nov 26
+        self.assertEqual((s["last_due"], s["next_date"]), ("2026-11-22", "2026-12-22"))
+        accounts = {"chk": {"type": "bank"}, "card": {"type": "credit"}}
+        bills = health.upcoming_bills([], streams, accounts, {"accounts": {"chk": 30.0}}, None, date(2026, 12, 5), days=50)
+        self.assertEqual([(e["date"], e["account_id"], e["affects_cash"]) for e in bills["events"]],
+                         [("2026-12-22", "chk", True), ("2027-01-22", "chk", True)])
+        self.assertEqual([(f["account_id"], f["date"]) for f in bills["shortfalls"]], [("chk", "2026-12-22")])
+
+    def test_a_charge_late_only_by_a_weekend_keeps_its_day(self):
+        def due(last):
+            items = [self.txn(f"2026-{m:02d}-07", 4175, "card") for m in range(2, 6)] + [self.txn(last, 4175, "card")]
+            return recurring._last_due(items, "Monthly")
+        self.assertIsNone(due("2026-06-08"))                       # Jun 7, 2026 is a Sunday: Monday is on time
+        self.assertIsNone(due("2026-06-09"))                       # and a day later is the bank posting it
+        self.assertEqual(due("2026-06-10"), date(2026, 6, 7))      # later than that it was declined and retried
+        items = [self.txn(f"2026-{m:02d}-07", 4175, "card") for m in range(2, 5)]
+        items += [self.txn("2026-05-10", 4175, "card"), self.txn("2026-06-10", 4175, "card")]
+        self.assertIsNone(recurring._last_due(items, "Monthly"))   # twice on the 10th: the billing day moved
+
+    def test_a_late_first_charge_on_a_new_account_still_counts(self):
+        days = lambda *xs: [date.fromisoformat(x) for x in xs]  # noqa: E731
+        self.assertEqual(recurring.cadence_of(days("2026-08-27", "2026-09-18", "2026-10-18", "2026-11-18"))[0], "Monthly")
+        self.assertIsNone(recurring.cadence_of(days("2026-09-03", "2026-09-25", "2026-10-25", "2026-11-12", "2026-12-12")))
+        self.assertIsNone(recurring.cadence_of(days("2026-09-02", "2026-09-10", "2026-09-24", "2026-10-08")))   # not for short cadences
+        txns = [self.txn(d, 700, "cash", "Puzzle App", "puzzle-app", "Apps & Software")
+                for d in ("2026-08-27", "2026-09-18", "2026-10-18", "2026-11-18")]
+        txns.append(self.txn("2026-10-29", 300, "cash", "Puzzle App", "puzzle-app", "Apps & Software"))   # a one-off extra
+        self.assertEqual([(s["key"], s["cadence"], s["typical_cents"]) for s in recurring.detect(txns)],
+                         [("puzzle-app|account:cash|700", "Monthly", 700)])
+
+    def test_a_card_at_its_limit_is_charged_weeks_late_but_still_monthly(self):
+        # billed on the 20th; when the card was declined, it went through once a card payment freed some room
+        days = ["2025-12-20", "2026-01-20", "2026-02-20", "2026-03-20", "2026-04-20", "2026-06-08",
+                "2026-07-09", "2026-07-20", "2026-08-20", "2026-10-06", "2026-11-08", "2026-11-20"]
+        txns = [self.txn(d, 1799, "card", "Cloud Drive", "cloud-drive", "Apps & Software") for d in days] + self.shop("card")
+        [s] = recurring.detect(txns)
+        self.assertEqual((s["key"], s["cadence"], s["count"], s["stopped"], s["next_date"]),
+                         ("cloud-drive|account:card", "Monthly", 12, False, "2026-12-20"))
+        # a second charge that pays a month already paid is not a late one
+        days = lambda *xs: [date.fromisoformat(x) for x in xs]  # noqa: E731
+        self.assertIsNone(recurring.cadence_of(days("2026-01-20", "2026-02-19", "2026-03-21", "2026-04-06", "2026-05-21", "2026-06-20")))
+
+    def test_a_rare_second_charge_on_one_day_does_not_split_the_plan(self):
+        # billed in another currency, so the price moves by a few cents; once a $0.99 extra came the same day
+        cents = [412, 405, 418, 409, 415, 420, 411, 407, 413, 416, 410, 408]
+        days = ["2025-12-25"] + [f"2026-{m:02d}-25" for m in range(1, 12)]
+        txns = [self.txn(d, c, "card", "Meal Club", "meal-club") for d, c in zip(days, cents)]
+        txns.append(self.txn("2026-08-25", 99, "card", "Meal Club", "meal-club"))
+        [s] = recurring.detect(txns)
+        self.assertEqual((s["key"], s["cadence"], s["count"], s["stopped"], s["next_date"]),
+                         ("meal-club|account:card", "Monthly", 12, False, "2026-12-25"))
+
+    def test_a_plan_that_keeps_moving_accounts_stays_one_plan(self):
+        # $30 a month that moved on before a stream could form on any account but the first, beside usage charges
+        studio = lambda d, cents, acct: self.txn(d, cents, acct, "Studio Pro", "studio-pro", "Apps & Software")  # noqa: E731
+        plan = [("2026-05-03", "card1"), ("2026-06-03", "card1"), ("2026-07-03", "card1"), ("2026-08-09", "card1"),
+                ("2026-09-11", "cash"), ("2026-10-12", "card2"), ("2026-11-13", "bank")]
+        usage = [("2026-06-17", "card1", 600), ("2026-09-25", "cash", 600), ("2026-10-02", "card2", 200),
+                 ("2026-10-03", "card2", 600), ("2026-11-20", "bank", 600), ("2026-12-01", "cash", 200)]
+        txns = [studio(d, 3000, a) for d, a in plan] + [studio(d, c, a) for d, a, c in usage]
+        txns.append(studio("2026-11-24", 3000, "cash"))   # another $30 in November, off the plan's schedule
+        txns += self.shop("card1", "card2", "cash", "bank")
+        [s] = [s for s in recurring.detect(txns) if s["typical_cents"] == 3000]
+        self.assertEqual((s["key"], s["accounts"][0], s["count"], s["last_date"], s["stopped"], s["next_date"]),
+                         ("studio-pro|account:bank|3000", "bank", 7, "2026-11-13", False, "2026-12-13"))
+        self.assertIn("studio-pro|account:card1|3000", s["legacy_keys"])   # a choice saved on the first card still applies
+
+    def test_several_app_store_subscriptions_are_not_a_double_charge(self):
+        def sub(merchant, name, cents, acct):
+            return {"key": f"{merchant}|account:{acct}|{cents}", "legacy_keys": [], "merchant_key": merchant, "name": name,
+                    "status": "review", "typical_cents": cents, "per_month_cents": cents, "cadence": "Monthly",
+                    "category": "Apps & Software", "group": "Subscriptions", "first_date": "2026-06-14", "last_date": "2026-11-14",
+                    "next_date": "2026-12-14", "accounts": [acct], "stopped": False, "possible": False, "variable": False,
+                    "on_two_accounts": False, "price_change": None, "cancel": {"type": "sub", "url": "https://example.com/", "how": ""}}
+        streams = [sub("apple-app-store-icloud", "Apple (App Store & iCloud)", c, "cash") for c in (3999, 1199, 699, 299)]
+        streams += [sub("google-play", "Google Play", c, "card") for c in (499, 199)]
+        streams += [sub("studio-pro", "Studio Pro", 3000, "chk"), sub("studio-pro", "Studio Pro", 1200, "card"),
+                    sub("studio-pro", "Studio Pro", 400, "cash")]
+        h = {"bills": {"events": [], "shortfalls": []}, "cards": [], "waste": [],
+             "debt": {"total_cents": 0, "limits_cents": 0, "monthly_interest_cents": 0}}
+        accounts = {"cash": {"type": "bank", "name": "Cash App"}, "chk": {"type": "bank", "name": "Checking"},
+                    "card": {"type": "credit", "name": "Card"}}
+        doubles = [a for a in actions.build(h, accounts, {}, {"accounts": {}}, streams, {}, date(2026, 12, 6))
+                   if a["id"].startswith("double:")]
+        self.assertEqual([a["id"] for a in doubles], ["double:studio-pro"])   # app stores bill many different apps
+        self.assertTrue(doubles[0]["why"].endswith("Check which of the 3 you still need."))
+
+    def test_a_second_charge_in_one_month_is_not_the_moved_plan(self):
+        # $4.99 on the 14th moved from the card to Cash App, where another $4.99 started on the 29th
+        app = lambda d, acct: self.txn(d, 499, acct, "Photo App", "photo-app", "Apps & Software")  # noqa: E731
+        txns = [app(f"{y}-{m:02d}-14", "card") for y, m in [(2025, 12)] + [(2026, m) for m in range(1, 9)]]
+        txns += [app(d, "cash") for d in ("2026-09-14", "2026-10-14", "2026-11-14", "2026-11-29")]
+        txns += self.shop("card", "cash")
+        [s] = recurring.detect(txns)
+        self.assertEqual((s["key"], s["count"], s["last_date"], s["next_date"]),
+                         ("photo-app|account:cash", 12, "2026-11-14", "2026-12-14"))
+
+    def test_a_choice_saved_before_follows_the_subscription(self):
+        def stream(key, legacy, stopped=False):
+            return {"key": key, "legacy_keys": legacy, "stopped": stopped, "possible": False}
+
+        def saved(status, when, note=""):
+            return {"status": status, "note": note, "updated_at": when}
+        streams = [stream("ride-pass|account:card2", ["ride-pass", "ride-pass|999"]),
+                   stream("ride-pass|account:card1", ["ride-pass", "ride-pass|999"], stopped=True),   # the card it billed before
+                   stream("corner-gym|account:cash", ["corner-gym", "corner-gym|account:card"]),
+                   stream("tv|account:a", ["tv"]), stream("tv|account:b", ["tv"]),
+                   stream("app|account:a", ["app"])]
+        statuses = {"ride-pass": saved("cancel", "2026-11-01T10:00:00", "Cancel in the app"),
+                    "corner-gym": saved("review", "2026-10-01T10:00:00", "Tries on the 22nd"),
+                    "corner-gym|account:card": saved("keep", "2026-12-01T10:00:00"),
+                    "tv": saved("keep", "2026-11-01T10:00:00"),
+                    "app": saved("ignore", "2026-11-01T10:00:00"), "app|account:a": saved("cancel", "2026-10-01T10:00:00")}
+        report.carry_saved(streams, statuses)
+        got = {s["key"]: (s["status"], s["note"]) for s in streams}
+        self.assertEqual(got["ride-pass|account:card2"], ("cancel", "Cancel in the app"))   # the one still charging takes it
+        self.assertEqual(got["ride-pass|account:card1"], ("review", ""))
+        self.assertEqual(got["corner-gym|account:cash"], ("keep", "Tries on the 22nd"))      # the newest choice, with the old note
+        self.assertEqual((got["tv|account:a"], got["tv|account:b"]), (("review", ""), ("review", "")))  # two still charging
+        self.assertEqual(got["app|account:a"], ("cancel", ""))                               # its own key wins
+        self.assertEqual((streams[0]["legacy_keys"], streams[1]["legacy_keys"]), (["ride-pass", "ride-pass|999"], []))
+        self.assertEqual(statuses["ride-pass|account:card2"]["status"], "cancel")           # waste flags read it by the new key
+
+
+
+class LateBills(unittest.TestCase):
+    """A bill from a bank account whose day has passed and that hasn't come out yet. All made up."""
+    ACCOUNTS = {"chk": {"type": "bank"}, "card": {"type": "credit"}}
+
+    def stream(self, **kw):
+        return {"stopped": False, "possible": False, "accounts": ["chk"], "last_date": "2026-11-01", "cadence": "Monthly",
+                "name": "Rent", "typical_cents": 180000, "category": "Rent", "key": "rent", "merchant_key": "rent",
+                "variable": False, **kw}
+
+    def events(self, today, streams=None, txns=()):
+        seen = {"as_of": str(today), "accounts": {"chk": 2500.00}}
+        return health.upcoming_bills([], streams or [self.stream()], self.ACCOUNTS, seen, None, today, txns=txns)["events"]
+
+    def test_a_bill_past_its_day_is_still_coming_for_a_week(self):
+        first = self.events(date(2026, 12, 4))
+        self.assertEqual([(e["date"], e["amount_cents"], e.get("late", False), e.get("due_date")) for e in first][:2],
+                         [("2026-12-04", -180000, True, "2026-12-01"), ("2027-01-01", -180000, False, None)])
+        self.assertEqual(first[0]["note"], "Due Tue, Dec 1 and not at your bank yet, so it can still come out")
+        self.assertEqual(first[0]["balance_after_cents"], 70000)                              # counted against today's balance
+        self.assertFalse(any(e.get("late") for e in self.events(date(2026, 12, 1))))         # on its day it's just due
+        self.assertTrue(any(e.get("late") for e in self.events(date(2026, 12, 8))))          # 7 days on, still coming
+        self.assertFalse(any(e.get("late") for e in self.events(date(2026, 12, 9))))         # 8: more likely stopped than late
+        # a card's charges can show up weeks after the fact, so a card subscription is never called late
+        self.assertFalse(any(e.get("late") for e in self.events(date(2026, 12, 4), [self.stream(accounts=["card"])])))
+        # a weekly bill waits half a week
+        gym = self.stream(name="Gym", key="gym", merchant_key="gym", typical_cents=2200, cadence="Weekly", last_date="2026-11-23")
+        self.assertEqual([e["due_date"] for e in self.events(date(2026, 12, 3), [gym]) if e.get("late")], ["2026-11-30"])
+        self.assertEqual([e for e in self.events(date(2026, 12, 4), [gym]) if e.get("late")], [])
+
+    def test_a_bill_that_came_out_after_all_is_not_late(self):
+        def txn(d, cents, merchant_key="rent", account="chk"):
+            return {"account_id": account, "date": d, "amount_cents": cents, "merchant_key": merchant_key}
+
+        def late(txns):
+            return [e["name"] for e in self.events(date(2026, 12, 4), txns=txns) if e.get("late")]
+
+        self.assertEqual(late([txn("2026-11-01", -180000)]), ["Rent"])                       # only last month's
+        self.assertEqual(late([txn("2026-12-03", -185000)]), [])                             # it came out, a little more than usual
+        self.assertEqual(late([txn("2026-12-03", -50000)]), ["Rent"])                        # something else from them
+        self.assertEqual(late([txn("2026-12-03", -180000, account="card")]), ["Rent"])       # on another account
+        self.assertEqual(late([txn("2026-12-03", -180000, "water")]), ["Rent"])              # another merchant
+        self.assertEqual(late([txn("2026-12-03", 180000)]), ["Rent"])                        # money in, not a charge
+        # the money check passes its transactions along
+        rows = [{**txn(d, cents), "merchant": "Rent", "description": "RENT", "category": "Rent", "kind": "spend"}
+                for d, cents in (("2026-11-01", -180000), ("2026-12-03", -185000))]
+        accounts, balances = [{"id": "chk", "name": "Checking", "type": "bank"}], {"as_of": "2026-12-04", "accounts": {"chk": 2500.00}}
+        rent = self.stream(per_month_cents=180000, first_date="2026-09-01", next_date="2026-12-01", status="keep", group="Bills")
+        for seen, expected in ((rows[:1], ["Rent"]), (rows, [])):
+            result = health.compute(seen, [rent], accounts, [], balances, {}, date(2026, 12, 4))
+            self.assertEqual([e["name"] for e in result["bills"]["events"] if e.get("late")], expected)
+
+    def test_the_account_list_and_the_brief_say_it_is_late(self):
+        today = date(2026, 12, 4)
+        seen = {"as_of": str(today), "accounts": {"chk": 1450.00}}
+        bills = health.upcoming_bills([], [self.stream()], self.ACCOUNTS, seen, None, today)
+        outlook = health.account_outlook(bills, seen, self.ACCOUNTS, None, None, today)
+        chk = outlook["accounts"][0]
+        self.assertEqual((chk["items"][0]["late"], chk["items"][0]["due_date"], chk["items"][1]["late"]), (True, "2026-12-01", False))
+        self.assertEqual(chk["low"], {"date": "2026-12-04", "name": "Rent", "kind": "bill", "balance_after_cents": -35000,
+                                      "late": True, "due_date": "2026-12-01"})
+        spend = budget.pay_periods(bills, seen, self.ACCOUNTS, None, today)
+        self.assertEqual([i["late"] for i in spend["periods"][0]["items"]][:1], [True])
+        h = {"balances": {"as_of": str(today), "as_of_time": "2026-12-04T08:00:00", "source": "SimpleFIN"}, "bank": outlook,
+             "spend": spend, "budget": {}, "bills": bills, "nicknames": {}, "actions": [], "actions_hidden": []}
+        data = {"health": h, "accounts": [{"id": "chk", "name": "Example Checking 1111", "institution": "Example Bank", "type": "bank"}]}
+        text = brief.render(data, {"connected": False}, [], None, today, datetime(2026, 12, 4, 9))
+        self.assertIn("SHORT: this account would be at -$350.00 today, after Rent, late (due Dec 1).", text)
+        self.assertRegex(text, r"Today +-\$1,800\.00  Rent, late \(due Dec 1\) +leaves -\$350\.00")   # the account's list
+        self.assertRegex(text, r"Fri, Jan 1 +-\$1,800\.00  Rent  ")                                      # next month's isn't late
 
 
 if __name__ == "__main__":

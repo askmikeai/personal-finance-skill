@@ -33,6 +33,8 @@ PREP = "/reports/credit-counseling-prep.md"                # written by: python3
 # The chosen path: a nonprofit debt management plan. The prep sheet (finlib/counseling.py) carries the
 # detail and the sources.
 DMP_LINK = {"label": "Open NFCC", "url": "https://www.nfcc.org/"}
+# App stores bill many unrelated apps under one name, so several subscriptions there aren't a double charge.
+STORES = ("apple-app-store", "google-play")
 DMP_WHY = ("You picked the nonprofit plan for your {debt} on {cards} cards. The first session is free and you can still say no "
            "afterwards. Run python3 fin.py counseling-prep to put your cards, income and budget on one page to read from.")
 DMP_DETAIL = ("\"About 8%\" is an average. Ask what rate each card company will give (some give no cut, and business cards may "
@@ -301,14 +303,15 @@ def build(h: dict, accounts: dict[str, dict], nick: dict[str, str], balances: di
 
     by_merchant: dict[str, list[dict]] = defaultdict(list)
     for s in live:
-        if (s.get("cancel") or {}).get("type") == "sub" and not s["variable"]:
+        if (s.get("cancel") or {}).get("type") == "sub" and not s["variable"] and not s["merchant_key"].startswith(STORES):
             by_merchant[s["merchant_key"]].append(s)
     for key, group in by_merchant.items():
         if len(group) > 1:
             group.sort(key=lambda s: -s["typical_cents"])
+            each = [f"{money(s['typical_cents'], True)} {s['cadence'].lower()} on your {label(s['accounts'][0])}" for s in group]
             add(f"double:{key}", "spending", "warning", to(f"you're paying for {short_bill(group[0]['name'])} {len(group)} times"),
-                " and ".join(f"{money(s['typical_cents'], True)} {s['cadence'].lower()} on your {label(s['accounts'][0])}" for s in group) +
-                ". Check whether you need both.",
+                (" and ".join(each) + ". Check whether you need both.") if len(each) == 2 else
+                (", ".join(each[:-1]) + f" and {each[-1]}. Check which of the {len(each)} you still need."),
                 kind="decide", link={"label": "Open the cancel page", "url": group[0]["cancel"]["url"]} if group[0]["cancel"].get("url") else None, order=30)
 
     for sub in (subs_seen or {}).get("amazon", []):
@@ -329,7 +332,7 @@ def build(h: dict, accounts: dict[str, dict], nick: dict[str, str], balances: di
             "New charges can mean fees, declined payments and higher interest.", kind="habit", order=50)
 
     cashapp = next((w for w in h.get("waste", []) if w["key"] == "cashapp"), None)
-    if cashapp:
+    if cashapp and not cashapp.get("tracked_from"):   # once Cash App's own activity is here, there's nothing to export
         gone = sorted((s for s in streams if s["stopped"] and (s.get("cancel") or {}).get("known")
                        and (s.get("cancel") or {}).get("type") == "sub" and _d(s["last_date"]) > today - timedelta(days=200)),
                       key=lambda s: -s["per_year_cents"])
@@ -414,6 +417,34 @@ def apply_changes(acts: list[dict], changes: dict | None, name: str = "") -> lis
                 a["link"] = {"label": value["label"], "url": value["url"]}
             else:
                 a[key] = fill_name(value, name) if isinstance(value, str) else value
+    return _sort(acts)
+
+
+# ---------------------------------------------------------------------- your own reminders (config/today.json)
+REMINDER_FIELDS = ("group", "level", "why", "detail", "link", "done_label")
+
+
+def reminders(changes: dict | None, today: date, name: str = "") -> list[dict]:
+    """Your own Today items, from config/today.json ({"reminders": {key: {...}}}), for something the dashboard
+    can't see coming, like checking that a deposit came back. Each needs a date (YYYY-MM-DD) and a title, and shows
+    from that date on, with the id "reminder:<key>", until it's marked done. group (now unless set), level
+    (serious unless set), why, detail, link and done_label are optional; a value that doesn't fit is left out,
+    as in apply_changes. "{name}" becomes the first name (and is left out cleanly when there is none)."""
+    name = (name or "").strip()
+    rems = (changes or {}).get("reminders")
+    acts: list[dict] = []
+    for key, r in (rems.items() if isinstance(rems, dict) else ()):
+        if not (isinstance(r, dict) and isinstance(r.get("title"), str) and _valid("due", r.get("date"))):
+            continue
+        if today < _d(r["date"]):
+            continue
+        ok = {k: v for k, v in r.items() if k in REMINDER_FIELDS and _valid(k, v)}
+        acts.append({"id": f"reminder:{key}", "group": ok.get("group", "now"), "level": ok.get("level", "serious"),
+                     "kind": "task", "due": _d(r["date"]).isoformat(), "title": fill_name(r["title"], name),
+                     "why": fill_name(ok.get("why", ""), name),
+                     "detail": fill_name(ok["detail"], name) if "detail" in ok else None,
+                     "link": {"label": ok["link"]["label"], "url": ok["link"]["url"]} if "link" in ok else None,
+                     "order": 25, **({"done_label": fill_name(ok["done_label"], name)} if "done_label" in ok else {})})
     return _sort(acts)
 
 

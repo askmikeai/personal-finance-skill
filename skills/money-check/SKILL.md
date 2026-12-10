@@ -27,6 +27,7 @@ The program and its data are local. Do not connect to another machine for it.
 
    What the output means:
    - `N new transactions from M accounts`: fresh data.
+   - `Brought in the older history…` or `Left out N declined card tries…`: fine. A newly linked account's older transactions came in, or tries a card declined were not counted as spending. Nothing to report.
    - `Synced a few minutes ago…` or `That's enough checks for today…`: fine. The banks only update about once a day; carry on with what is there. Do not add `--force`: the bank service allows a limited number of checks a day.
    - `SimpleFIN says: …`: a bank wants the user to sign in again on SimpleFIN's site. Pass the message on in your answer.
    - `Not connected…` or any other error: say so plainly in the answer and carry on to step 2. Do not try to fix it by signing in anywhere.

@@ -182,7 +182,7 @@ Then open each file in `config/` in a text editor and replace the made-up entrie
 | `profile.json` | your first name, your yearly pay, accounts bank sync must skip | optional |
 | `rules.json` | your own matching rules, for example to mark a payment to your landlord as Rent | optional |
 | `subscriptions_seen.json` | subscriptions billed through your Amazon account, copied by hand | optional |
-| `today.json` | your own wording or button for an item on the Today list | optional |
+| `today.json` | your own wording or button for an item on the Today list, and your own dated reminders | optional |
 
 An uncovered card minimum is reserved from Available to spend, even after its due date. It is shown as **unconfirmed**, not proof of a missed payment. After checking the card's payment history, set `minimum_paid_for` on that card to its statement's `due_date` (for example, `"minimum_paid_for": "2026-12-10"`). This confirms only that statement and stops the overdue confirmation reminder; it does **not** release cash that is still leaving your bank.
 

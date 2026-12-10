@@ -1,6 +1,7 @@
 """Everything the dashboard shows, as one JSON-ready dict."""
 from __future__ import annotations
 
+from collections import defaultdict
 from datetime import date, datetime
 from pathlib import Path
 
@@ -45,28 +46,50 @@ def still_coming(row: dict, since: str, txns: list[dict], accounts: dict[str, di
     return any(transfer_sides(row, {"as_of_time": since}, txns, accounts, today))
 
 
+def carry_saved(streams: list[dict], statuses: dict[str, dict]) -> None:
+    """Give each stream its saved keep/cancel choice and note.
+
+    A choice saved under the stream's own key wins. A stream also answers to the keys its charges had before
+    (legacy_keys): the merchant-wide keys of earlier versions ('netflix', 'godaddy|999') and, for a
+    subscription that moved cards, its key on the old card. Of those, the most recent choice applies. An old
+    key that now covers several streams belongs to the only one still charging (the card it bills now):
+    one-off or stopped charges on the old card don't make it ambiguous. With two streams still charging it is
+    ambiguous, and the old choice applies to neither.
+    Afterwards legacy_keys holds only the old keys that belong to the stream (actions.py maps old to-do ids
+    with them), and statuses has each stream's choice under its own key."""
+    claims: dict[str, list[dict]] = defaultdict(list)
+    for s in streams:
+        for key in dict.fromkeys(s.get("legacy_keys", [])):
+            claims[key].append(s)
+
+    def owner(key: str) -> dict | None:
+        group = claims.get(key, [])
+        if len(group) == 1:
+            return group[0]
+        charging = [s for s in group if not s["stopped"] and not s["possible"]]
+        return charging[0] if len(charging) == 1 else None
+
+    for s in streams:
+        s["legacy_keys"] = [k for k in dict.fromkeys(s.get("legacy_keys", [])) if k != s["key"] and owner(k) is s]
+        older = sorted((statuses[k] for k in s["legacy_keys"] if k in statuses),
+                       key=lambda r: r.get("updated_at") or "", reverse=True)
+        saved = statuses.get(s["key"]) or (older[0] if older else {})
+        s["status"] = saved.get("status", "review")
+        # a choice made with a button has no note: the note written under an old key still goes with it
+        s["note"] = saved.get("note") or next((r["note"] for r in older if r.get("note")), "")
+        statuses[s["key"]] = saved
+
+
 def build(conn, demo: bool = False, config_dir: Path | None = None) -> dict:
     accounts = [dict(r) for r in conn.execute("SELECT id, name, institution, type FROM accounts ORDER BY rowid")]
     txns = [dict(r) for r in conn.execute(
         "SELECT id, account_id, date, description, merchant, merchant_key, amount_cents, category, kind "
         "FROM transactions ORDER BY date DESC, id DESC")]
-    statuses = {r["stream_key"]: {"status": r["status"], "note": r["note"] or ""}
-                for r in conn.execute("SELECT stream_key, status, note FROM recurring_status")}
+    statuses = {r["stream_key"]: {"status": r["status"], "note": r["note"] or "", "updated_at": r["updated_at"]}
+                for r in conn.execute("SELECT stream_key, status, note, updated_at FROM recurring_status")}
 
     streams = recurring.detect(txns)
-    legacy_counts = {}
-    for s in streams:
-        for key in s.get("legacy_keys", []):
-            legacy_counts[key] = legacy_counts.get(key, 0) + 1
-    for s in streams:
-        saved = statuses.get(s["key"])
-        if saved is None:
-            # An old merchant-wide choice is safe only when it maps to exactly one account stream.
-            saved = next((statuses[key] for key in s.get("legacy_keys", [])
-                          if legacy_counts[key] == 1 and key in statuses), {})
-        s["status"] = saved.get("status", "review")
-        s["note"] = saved.get("note", "")
-        statuses[s["key"]] = saved
+    carry_saved(streams, statuses)
     desc = {(t["merchant_key"], t["date"], -t["amount_cents"], t["account_id"]): t["description"].upper() for t in txns}
     for s in streams:
         texts = [desc.get((s["merchant_key"], c["date"], c["amount_cents"], c["account_id"]), "") for c in s["charges"][:6]]
@@ -96,7 +119,7 @@ def build(conn, demo: bool = False, config_dir: Path | None = None) -> dict:
             return config.load_json(cfg / name, default, warnings=warnings)
 
         today = date.today()
-        acct_rows = [dict(r) for r in conn.execute("SELECT id, name, type FROM accounts")]
+        acct_rows = [dict(r) for r in conn.execute("SELECT id, name, institution, type FROM accounts")]
         accounts_by_id = {a["id"]: a for a in acct_rows}
         tracked_accounts = settings("accounts.json", {}).get("accounts", [])
         tracked_ids = {a["id"] for a in tracked_accounts}
@@ -136,7 +159,9 @@ def build(conn, demo: bool = False, config_dir: Path | None = None) -> dict:
         todo = actions.build(money_health, accounts_by_id, nick, balances, streams,
                              settings("subscriptions_seen.json", {}), today,
                              name=first_name, plan=profile.get("debt_plan"))
-        todo = actions.apply_changes(todo, settings("today.json", {}), first_name)
+        # config/today.json: your own wording for these items, and your own reminders (shown from their date on)
+        today_cfg = settings("today.json", {})
+        todo = actions.apply_changes(todo + actions.reminders(today_cfg, today, first_name), today_cfg, first_name)
         todo = actions.drop_missing_links(todo, cfg.parent / "reports")   # reports/ sits beside config/
 
         def hidden_now(st):

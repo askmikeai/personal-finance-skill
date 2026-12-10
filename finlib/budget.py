@@ -15,7 +15,7 @@ from datetime import date, timedelta
 from pathlib import Path
 
 from .categorize import CATEGORY_GROUPS
-from .health import net_cash_events
+from .health import cash_app_tracked_from, net_cash_events, sent_to_cash_app
 
 PERIODS = 3
 FILE = "budget.json"
@@ -72,7 +72,7 @@ def pay_periods(bills: dict, balances: dict, accounts: dict[str, dict], projecti
             "available_cents": available, "per_day_cents": round(available / days) if days else available,
             "usual_cents": sum(usual.get(d, 0) for d in span) if usual else None,
             "items": [{"date": e["date"], "name": e["name"], "kind": e["kind"], "amount_cents": e["amount_cents"],
-                       "account_id": e["account_id"]} for e in mine],
+                       "account_id": e["account_id"], "late": bool(e.get("late"))} for e in mine],
         })
     return {"periods": periods, "held_cents": held, "next_payday": paydays[0] if paydays else None,
             "usual_per_day_cents": view.get("per_day_cents") or 0}
@@ -120,11 +120,12 @@ def flexible_categories() -> list[str]:
     return [c for c, g in CATEGORY_GROUPS.items() if g in FLEXIBLE_GROUPS] + [CASH_APP]
 
 
-def _category(t: dict, bank: set[str]) -> str | None:
-    """The budget line a transaction belongs to, or None when it isn't flexible spending."""
+def _category(t: dict, bank: set[str], cash_app_from: str | None = None) -> str | None:
+    """The budget line a transaction belongs to, or None when it isn't flexible spending. Money sent to Cash App
+    counts until Cash App's own activity is here (cash_app_from); from then on what it bought counts instead."""
     if t["kind"] == "spend":
         return t["category"] if CATEGORY_GROUPS.get(t["category"], "Everyday") in FLEXIBLE_GROUPS else None
-    if t["kind"] == "transfer" and t["account_id"] in bank and "CASH APP" in (t.get("description") or "").upper():
+    if sent_to_cash_app(t, bank, cash_app_from):
         return CASH_APP
     return None
 
@@ -137,6 +138,7 @@ def monthly(txns: list[dict], streams: list[dict], cards: list[dict], accounts: 
     'room' is what a month's pay leaves for flexible spending after the bills that recur and the card payments
     that are set up. Spending put on a card counts as spending here, so keeping to the room adds no new debt."""
     bank = {a for a, row in accounts.items() if row.get("type") == "bank"}
+    cash_app_from = cash_app_tracked_from(txns, accounts)
     first = today.replace(day=1)
     lo = _add_months(first, -months).isoformat()
     observed_start = max(lo, min((t["date"] for t in txns), default=first.isoformat()))
@@ -148,7 +150,7 @@ def monthly(txns: list[dict], streams: list[dict], cards: list[dict], accounts: 
     for t in txns:
         if t["date"] < lo:
             continue
-        cat = _category(t, bank)
+        cat = _category(t, bank, cash_app_from)
         if not cat:
             continue
         if t["date"] >= first.isoformat():

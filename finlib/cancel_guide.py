@@ -37,7 +37,18 @@ _GUIDE: list[tuple[str, str, str, str | None, str | None]] = [
     (r"^claude", "sub", "claude.ai → Settings → Billing → Cancel plan, or switch to a cheaper plan there. Smaller 'Anthropic' charges look like API credits or extra usage: check console.anthropic.com → Billing and turn off auto-reload.",
      "https://claude.ai/settings/billing", None),
     (r"^chatgpt", "sub", "chatgpt.com → your profile → Settings → Subscription → Manage → Cancel subscription.", "https://chatgpt.com/", None),
-    (r"^vercel", "sub", "vercel.com → your team → Settings → Billing. Switch the team to Hobby (free) or remove paid seats and add-ons.", "https://vercel.com/dashboard", None),
+    (r"^vercel", "sub", "vercel.com → your team → Settings → Members: make people who don't deploy Viewers (free) instead of paid seats, then check Billing for add-ons. "
+     "The free Hobby plan is only for personal, non-commercial projects.", "https://vercel.com/dashboard", "https://vercel.com/docs/plans/pro-plan"),
+    (r"^dropbox", "sub", "dropbox.com → your avatar (bottom left) → Manage account → Cancel plan. It turns into free Dropbox Basic (2 GB) when the paid month ends. "
+     "If you store more than 2 GB, move those files out first: Dropbox can delete files over the limit.",
+     "https://www.dropbox.com/account", "https://help.dropbox.com/accounts-billing/cancellations-refunds/cancel-subscription"),
+    (r"^timing", "sub", "Timing is sold through Paddle, so you cancel with Paddle: open Timing's receipt email from Paddle and use its link to manage the subscription, "
+     "or look the order up at paddle.net with the email you bought it with. It stays active until the paid month ends.", "https://paddle.net/", None),
+    (r"^paddle", "sub", "Paddle sells apps for other companies. Look the charge up at paddle.net with your email to see which app it is; the receipt has a link to manage or cancel it.",
+     "https://paddle.net/", None),
+    (r"^wetransfer", "sub", "wetransfer.com → sign in → your workspace name → Account settings → Plan and payment → Manage plan → tick the box → Cancel subscription. "
+     "It stays paid until the renewal date. Download anything you want to keep first: active transfers are deleted 28 days after the plan ends.",
+     "https://wetransfer.com/", "https://wetransfer.com/help-center/subscriptions/cancel-subscription"),
     (r"^envato", "sub", "Sign in at Envato Elements → click your name (bottom left) → My Account → Manage subscription → Cancel subscription. You keep access until the next payment date.",
      "https://elements.envato.com/", "https://help.elements.envato.com/hc/en-us/articles/360000621563"),
     (r"^capcut", "sub", "capcut.com → your profile → Subscription (or your plan) → Cancel / turn off auto-renewal, at least 24 hours before it renews. If there's no cancel option, you subscribed in the iPhone app: Settings → your name → Subscriptions.",

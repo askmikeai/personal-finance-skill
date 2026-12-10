@@ -36,6 +36,12 @@ def day(iso: str, today: date) -> str:
     return f"{d:%a}, {d:%b} {d.day}"
 
 
+def on_day(iso: str, today: date) -> str:
+    """The day as it reads after a verb: 'today', 'tomorrow' or 'on Wed, Dec 9'."""
+    w = day(iso, today)
+    return w.lower() if w in ("Today", "Tomorrow") else f"on {w}"
+
+
 def when(iso: str | None) -> str:
     if not iso:
         return "unknown"
@@ -48,6 +54,9 @@ def item_name(e: dict) -> str:
     name = re.sub(r"\s*·\s*\$[\d,.]+", "", re.sub(r"\s*\.\.\.\d{4}", "", e["name"])).replace(" (estimated)", "")
     if e["kind"] == "card_payment":
         return re.sub(r" payment$", "", name) + " autopay"
+    if e.get("late") and e.get("due_date"):   # its day has passed and it hasn't come out yet
+        d = _d(e["due_date"])
+        return f"{name}, late (due {d:%b} {d.day})"
     return "Paycheck" if e["kind"] == "pay" else name
 
 
@@ -135,7 +144,7 @@ def render(data: dict, sync: dict, new: list[dict], seen_at: str | None, today: 
             out.append(f"  Before the next paycheck: {money(a['out_before_payday_cents'])} is scheduled to come out of this account, "
                        f"leaving {money(a['left_before_payday_cents'])}.")
         if a["low"]:
-            out.append(f"  SHORT: this account would be at {money(a['low']['balance_after_cents'])} on {day(a['low']['date'], today)}, "
+            out.append(f"  SHORT: this account would be at {money(a['low']['balance_after_cents'])} {on_day(a['low']['date'], today)}, "
                        f"after {item_name(a['low'])}.")
         if not a["items"]:
             out.append("  Nothing is scheduled to come out in the next 30 days.")
