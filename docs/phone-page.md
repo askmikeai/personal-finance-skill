@@ -1,6 +1,6 @@
 # Money Check on a phone, with no AI plan (test version)
 
-The dashboard in this repository needs a computer. [The Claude app way](phone.md) needs a Claude plan that can run code. This page is for a phone and nothing else: a web page that runs this same program inside the phone's own browser. There is no server behind it and no AI in it.
+The dashboard in this repository needs a computer. [The Claude app way](phone.md) needs Claude to run code for you in a chat. This page is for a phone and nothing else: a web page that runs this same program inside the phone's own browser. There is no server behind it and no AI in it.
 
 It is being built in stages, and this is the first one. The page says "Test version" until it is ready.
 
@@ -48,7 +48,7 @@ npm ci --ignore-scripts
 python3 tests/phone_fixture.py --port 8767
 ```
 
-Then open http://localhost:8767/ in a browser. `npm ci` fetches Pyodide (about 14 MB), which is only needed to build and test the page. The computer version of this program still needs nothing but Python.
+Then open http://localhost:8767/ in a browser. `npm ci` fetches Pyodide (about 14 MB) and the Playwright test library, which are only needed to build and test the page. The computer version of this program still needs nothing but Python.
 
 ## Building and publishing it
 
