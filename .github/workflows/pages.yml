@@ -1,0 +1,65 @@
+name: Phone page
+
+# Builds the phone page (phone/build.py) and publishes it with GitHub Pages. docs/phone-page.md explains the page.
+#
+# What is published is exactly what this commit builds. The only thing brought in from outside is the Pyodide
+# package pinned in package-lock.json, and the build refuses it unless every file matches phone/pyodide.lock.json.
+# Each action is pinned to a full commit id, so a tag that moves cannot change what runs here.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: phone-page
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      pages: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - name: Install the pinned Pyodide, running no install scripts
+        run: npm ci --ignore-scripts
+      - id: pages
+        uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
+      - name: Build the page for the address it is served from
+        run: python phone/build.py --origin "$ORIGIN" --repo-url "https://github.com/$GITHUB_REPOSITORY" --commit "$GITHUB_SHA" --out dist/phone
+        env:
+          ORIGIN: ${{ steps.pages.outputs.origin }}
+      - name: Test what was built before it is published
+        run: |
+          python -m unittest tests.test_phone tests.test_browser_http tests.test_phone_build
+          node --test tests/phone_pyodide.test.mjs
+      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: dist/phone
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

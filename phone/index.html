@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<!-- The page's rules, written in by phone/build.py: it may only load its own files and talk to SimpleFIN. -->
+<meta http-equiv="Content-Security-Policy" content="__POLICY__">
+<meta name="referrer" content="no-referrer">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<title>Money Check</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="viz-root">
+<main id="screen">
+<header><h1>Money Check</h1><p class="muted" id="boot">Getting ready…</p></header>
+<noscript><p>This page needs JavaScript to read your files on this phone. Nothing is sent anywhere.</p></noscript>
+</main>
+<div id="busy" role="status" hidden><p id="busy-text">Working…</p></div>
+</div>
+<script type="module" src="app.js"></script>
+</body>
+</html>

@@ -118,8 +118,10 @@ def _section(title: str, rows: list[dict], names: dict[str, str], made: str, not
             + (f'<p class="muted small">{escape(after)}</p>' if after else "") + "</section>")
 
 
-def _bars(items: list[tuple[str, int, bool]], unit: str) -> str:
-    """Horizontal bars from one baseline: a name, its figure, and the bar. Each item is (name, cents, part month)."""
+def _bars(items: list[tuple[str, int, bool]], unit: str, inline: bool = True) -> str:
+    """Horizontal bars from one baseline: a name, its figure, and the bar. Each item is (name, cents, part month).
+
+    inline=False writes each width as data-w, for a page that may not carry styles in its markup and sets them itself."""
     top = max((cents for _, cents, _ in items), default=0)
     out = []
     for name, cents, part in items:
@@ -127,11 +129,19 @@ def _bars(items: list[tuple[str, int, bool]], unit: str) -> str:
         title = f"{name}: {_whole(cents)}{unit}"
         out.append(f'<li title="{escape(title, quote=True)}"><div class="line"><span class="name">{escape(name)}</span>'
                    f'<span class="amount">{_whole(cents)}</span></div>'
-                   f'<div class="track"><span class="bar{" part" if part else ""}" style="width:{width:.1f}%"></span></div></li>')
+                   f'<div class="track"><span class="bar{" part" if part else ""}" '
+                   + (f'style="width:{width:.1f}%"' if inline else f'data-w="{width:.1f}"') + "></span></div></li>")
     return f'<ul class="bars">{"".join(out)}</ul>'
 
 
-def render(look: dict, demo: bool = False) -> str:
+SAY_KIND = "(in a chat, say which it is)"
+SAY_SIGN = "(in a chat, say so)"
+
+
+def body(look: dict, demo: bool = False, *, inline: bool = True, say_kind: str = SAY_KIND, say_sign: str = SAY_SIGN,
+         reword=None) -> str:
+    """Everything inside the page. The phone page shows this inside its own page, so it can say how to read a file
+    another way (say_kind, say_sign), change words meant for a command line (reword), and set bar widths itself."""
     names = look["names"]
     r = look["range"]
     files = sum(len(a["files"]) for a in look["accounts"])
@@ -194,12 +204,14 @@ def render(look: dict, demo: bool = False) -> str:
         if a["weak"]:
             cautions.append(f"{a['files'][0]} was read as a {KIND_WORDS[a['kind']]} because {a['why']}. "
                             "If that is wrong, its numbers here are wrong too: it has to be read again as the other kind "
-                            "(in a chat, say which it is).")
+                            f"{say_kind}.")
         cautions += [f"{a['files'][0]}: {note.split(' If that is backwards')[0]}"
-                     + (" If that is backwards, its numbers here are wrong: it has to be read again the other way (in a chat, say so)."
+                     + (f" If that is backwards, its numbers here are wrong: it has to be read again the other way {say_sign}."
                         if " If that is backwards" in note else "") for note in a["notes"]]
     cautions += [f"{item['file']} was left out: it {item['reason']}" for item in look["left_out"]]
     cautions += look["notes"]
+    if reword:
+        cautions = [reword(c) for c in cautions]
     caution_html = ('<section class="card"><h2>Before you trust these numbers</h2><ul class="note-list">'
                     + "".join(f"<li>{escape(c)}</li>" for c in cautions) + "</ul></section>") if cautions else ""
 
@@ -250,7 +262,7 @@ def render(look: dict, demo: bool = False) -> str:
     spending = ['<section class="card"><h2>Spending</h2>'
                 '<p class="muted small">Card payments, transfers between your own accounts and investing are left out.</p>']
     month_rows = [(_month(m["month"]), m["cents"], not m["full"]) for m in look["months"]]
-    spending.append("<h3>By month</h3>" + _bars(month_rows, ""))
+    spending.append("<h3>By month</h3>" + _bars(month_rows, "", inline))
     if any(part for _, _, part in month_rows):
         spending.append('<p class="key"><i></i>A month the files only partly cover</p>')
     divide = n_months or 1
@@ -263,10 +275,10 @@ def render(look: dict, demo: bool = False) -> str:
         items = [(c["name"], round(c["cents"] / divide), False) for c in shown]
         if rest > 0:
             items.append(("Everything else", round(rest / divide), False))
-        spending.append(f'<h3>Where it goes</h3><p class="muted small">{escape(scope)}</p>' + _bars(items, " a month" if n_months else ""))
+        spending.append(f'<h3>Where it goes</h3><p class="muted small">{escape(scope)}</p>' + _bars(items, " a month" if n_months else "", inline))
     if look["merchants"]:
         items = [(m["name"], round(m["cents"] / divide), False) for m in look["merchants"][:8]]
-        spending.append(f'<h3>Biggest payees</h3><p class="muted small">{escape(scope)}</p>' + _bars(items, " a month" if n_months else ""))
+        spending.append(f'<h3>Biggest payees</h3><p class="muted small">{escape(scope)}</p>' + _bars(items, " a month" if n_months else "", inline))
     spending.append("</section>")
 
     accounts = "".join(
@@ -287,8 +299,12 @@ def render(look: dict, demo: bool = False) -> str:
               "<p>This is bookkeeping, not financial advice. Decisions about your money are yours.</p>"
               "<p>Made with personal-finance-skill.</p></footer>")
 
-    body = head + hero + tile_html + caution_html + flagged + sections + "".join(spending) + footer
+    return head + hero + tile_html + caution_html + flagged + sections + "".join(spending) + footer
+
+
+def render(look: dict, demo: bool = False) -> str:
+    """The look as one whole page, with its styles inside it."""
     return ("<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n"
             "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1, viewport-fit=cover\">\n"
             "<meta name=\"color-scheme\" content=\"light dark\">\n<title>A quick look at your money</title>\n"
-            f"<style>{CSS}</style>\n</head>\n<body>\n<div class=\"viz-root\">\n{body}\n</div>\n</body>\n</html>\n")
+            f"<style>{CSS}</style>\n</head>\n<body>\n<div class=\"viz-root\">\n{body(look, demo)}\n</div>\n</body>\n</html>\n")

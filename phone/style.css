@@ -1,0 +1,28 @@
+/* The phone page's own styles. phone/build.py puts the look page's styles (finlib/look_page.py) in front of these,
+   so both pages share one set of colours and cards. */
+.viz-root{padding-top:max(20px,env(safe-area-inset-top));padding-bottom:max(40px,env(safe-area-inset-bottom))}
+#screen h1:focus{outline:none}
+.btn{display:block;width:100%;min-height:48px;margin-top:12px;padding:12px 16px;border-radius:12px;border:1px solid transparent;
+background:var(--series-1);color:#fff;font:inherit;font-weight:650;cursor:pointer;-webkit-tap-highlight-color:transparent}
+.btn.quiet{background:var(--wash);color:var(--text-primary);border-color:var(--border);font-weight:600}
+.btn:disabled{opacity:.55;cursor:default}
+.topbar{margin:0 0 14px}
+.topbar .btn{display:inline-block;width:auto;min-height:40px;margin:0;padding:8px 16px}
+.linklike{background:none;border:0;padding:10px 0;min-height:44px;font:inherit;color:var(--link);text-decoration:underline;cursor:pointer}
+.foot{margin-top:18px;text-align:center}
+.notice{margin-top:14px;padding:12px 14px;border-radius:12px;background:var(--wash);border:1px solid var(--border);font-weight:600}
+.field{display:block;margin-top:12px;font-size:15px}
+.field>span{display:block;margin-bottom:4px;color:var(--text-secondary)}
+.field input[type=file],.field select{display:block;width:100%;min-height:44px;padding:8px 10px;border-radius:10px;
+border:1px solid var(--border);background:var(--page);color:var(--text-primary);font:inherit}
+.check{display:flex;align-items:center;gap:10px;margin-top:14px;min-height:44px}
+.check input{width:22px;height:22px;flex:none}
+fieldset{margin:14px 0 0;padding:4px 12px 12px;border:1px solid var(--grid);border-radius:12px;min-width:0}
+legend{padding:0 6px;font-weight:600;overflow-wrap:anywhere}
+.address{margin:10px 0 2px;padding:10px 12px;border-radius:10px;background:var(--wash);font-weight:600;overflow-wrap:anywhere}
+.card>p+p{margin-top:8px}
+.card>.note-list+.btn{margin-top:14px}
+#busy{position:fixed;left:0;right:0;bottom:0;padding:14px 16px max(14px,env(safe-area-inset-bottom));
+background:var(--surface-1);border-top:1px solid var(--border);text-align:center;font-weight:600}
+#busy[hidden]{display:none}
+#screen[aria-busy=true]{opacity:.55}
