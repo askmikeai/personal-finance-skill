@@ -444,12 +444,14 @@ def _listed(root: Path, ask) -> tuple[list[dict], dict, dict[str, str]]:
 def _named(names: dict[str, str], asked, what: str) -> dict[str, str]:
     """{SimpleFIN's id: what was asked for it}, from {an account's name here: what was asked}. Raises Problem for a
     name no account has: leaving the wrong account in is worse than answering nothing."""
+    def plain(name) -> str:     # no case, no extra spaces, and no "\ufffd" from a name written before those were taken out
+        return " ".join(str(name).replace("\ufffd", "").lower().split())
     by_name: dict[str, list[str]] = {}
     for ident, name in names.items():
-        by_name.setdefault(" ".join(name.lower().split()), []).append(ident)
+        by_name.setdefault(plain(name), []).append(ident)
     out = {}
     for name, value in asked.items():
-        found = by_name.get(" ".join(str(name).lower().split()))
+        found = by_name.get(plain(name))
         if not found:
             raise Problem(f"No account is called \"{str(name)[:80]}\", so nothing was read. To {what}, use a name "
                           "exactly as it is written here: " + "; ".join(sorted(names.values())) + ".")

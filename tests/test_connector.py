@@ -1046,6 +1046,18 @@ class Fit(Case):
                 self.assertNotIn(mark, text, repr(mark))
             self.assertIn("Everyday Checking Account ZZZ", text)
 
+    def test_a_mark_lost_on_the_way_is_left_out_of_a_name(self):
+        # Wells Fargo's "Way2Save(R) Savings" reaches SimpleFIN as "Way2Save\ufffd\ufffd Savings": the mark was lost.
+        fetcher = self.bank(rename={"Wells Fargo Checking 1234": "Way2Save\ufffd\ufffd Savings"})
+        for tool in ("list_my_accounts", "check_my_money"):
+            text, wrong = self.call(tool, fetcher=fetcher)
+            self.assertFalse(wrong, text)
+            self.assertIn("Way2Save Savings", text)
+            self.assertNotIn("\ufffd", text)
+        text, wrong = self.call("check_my_money", {"leave_out": ["Wells Fargo Way2Save\ufffd\ufffd Savings"]}, fetcher=fetcher)
+        self.assertFalse(wrong, "a name copied from an answer from before still names the account")
+        self.assertNotIn("Way2Save", text)
+
     def test_a_shop_name_comes_out_with_nothing_unseen_in_it_too(self):
         # A shop's name is the bank's text as well, and it reaches the answer by another road than an account's name.
         charges = [(days, -12.00, "SNEAKY\u202e SHOP\u200b\u2066 CO") for days in (75, 45, 15)]

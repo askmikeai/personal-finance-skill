@@ -346,6 +346,13 @@ class IngestionIntegrity(unittest.TestCase):
             for organization in ("one.example", "two.example")]})
         self.assertNotEqual(simplefin._identity(accounts[0]), simplefin._identity(accounts[1]))
 
+    def test_a_mark_lost_on_the_way_is_left_out_of_names(self):
+        # Wells Fargo's "Way2Save(R) Savings" reaches SimpleFIN as "Way2Save\ufffd\ufffd Savings".
+        accounts, _ = simplefin.normalize({"accounts": [
+            {"id": "save", "name": "Way2Save\ufffd\ufffd Savings", "org": {"name": "Wells\ufffd Fargo", "domain": "bank.example"}},
+            {"id": "lost", "name": "\ufffd\ufffd", "org": {"domain": "bank.example"}}]})
+        self.assertEqual([(a["org"], a["name"]) for a in accounts], [("Wells Fargo", "Way2Save Savings"), ("bank.example", "")])
+
     def test_non_usd_feed_is_rejected_before_transactions_are_imported(self):
         for currency in ("EUR", "CAD", "", "https://example.test/points"):
             with self.subTest(currency=currency), self.assertRaises(simplefin.SimpleFinError):
