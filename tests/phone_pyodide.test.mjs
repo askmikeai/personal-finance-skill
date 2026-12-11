@@ -300,9 +300,12 @@ print(json.dumps(out))
 
 test("bank sync gives the same screens inside Pyodide as on a computer, and sends SimpleFIN only the login", () => {
   const token = Buffer.from("https://beta-bridge.simplefin.org/simplefin/claim/MADE-UP-TOKEN-7c1").toString("base64");
+  // count_ahead is what the page asks before a command that may send a request (phone/worker.mjs). not_saved is
+  // what it asks when the phone refuses a save, here as if it had refused the one after key_remember.
   const commands = [
-    ["start", { protected: true, can_save: true, today: BANK_DAY }], ["bank", {}], ["connect", { token }], ["accounts", {}],
-    ["accounts_save", { "type:6": "skip" }], ["key", {}], ["sync", {}], ["key_remember", {}], ["bank", {}], ["home", {}],
+    ["start", { protected: true, can_save: true, today: BANK_DAY }], ["bank", {}], ["count_ahead", { cmd: "connect", args: { token } }],
+    ["connect", { token }], ["accounts", {}], ["accounts_save", { "type:6": "skip" }], ["key", {}], ["sync", {}], ["key_remember", {}],
+    ["not_saved", { during: "key_remember" }], ["save_again", {}], ["bank", {}], ["home", {}],
     ["key_unremember", {}], ["key_saved", {}], ["key_forget", {}], ["bank", {}], ["erase", {}], ["erase_go", {}],
   ];
   run(`bank = phone.Phone("/bank-keep", "/bank-session", build={"repo": "https://github.com/example/money"})`);
@@ -329,16 +332,22 @@ json.dumps(sorted(os.path.join(folder, name)[1:] for top in ("/bank-keep", "/ban
   // wait before the next one (a second ticking over between the two runs moves that count from 11 to 10).
   const steady = (html) => html.replace(/Last synced [A-Z][a-z]{2} \d{1,2}, \d{4} at \d\d:\d\d\./g, "Last synced.")
     .replace(/try again in \d+ minutes?\./g, "try again in a few minutes.");
+  const at = (cmd) => here[commands.findIndex(([name]) => name === cmd)];
   for (const [n, [cmd]] of commands.entries()) {
     assert.equal(here[n].ok, true, `${cmd}: ${run("bank.last_error")}`);
     assert.equal(there[n].ok, true, cmd);
-    assert.equal(sha(steady(here[n].html)), sha(steady(there[n].html)), `${cmd} (step ${n + 1}): the screen made inside Pyodide differs from the one made by ordinary Python`);
-    assert.deepEqual([here[n].save, here[n].next, here[n].title], [there[n].save, there[n].next, there[n].title], cmd);
+    // Counting ahead answers with a number and no screen.
+    assert.equal(typeof here[n].html, cmd === "count_ahead" ? "undefined" : "string", cmd);
+    assert.equal(sha(steady(here[n].html || "")), sha(steady(there[n].html || "")), `${cmd} (step ${n + 1}): the screen made inside Pyodide differs from the one made by ordinary Python`);
+    assert.deepEqual([here[n].save, here[n].next, here[n].title, here[n].asks], [there[n].save, there[n].next, there[n].title, there[n].asks], cmd);
     for (const secret of secrets) assert.equal(JSON.stringify(here[n]).includes(secret), false, `${cmd}: a screen holds part of the key or the token`);
   }
-  assert.match(here[4].html, /7 accounts, \d+ transactions,/);
-  assert.match(here[4].html, /Subscriptions found/);
-  assert.match(here[6].html, /Synced a few minutes ago\./);
+  assert.deepEqual([at("count_ahead").asks, at("count_ahead").save], [1, true], "the request for the token is counted, and saved, before it is sent");
+  assert.match(at("accounts_save").html, /7 accounts, \d+ transactions,/);
+  assert.match(at("accounts_save").html, /Subscriptions found/);
+  assert.match(at("sync").html, /Synced a few minutes ago\./);
+  assert.match(at("not_saved").html, /Meant to be saved on this phone, together with your bank history\. But the phone did not take the last save/);
+  assert.match(at("save_again").html, /This phone took the save\. What it has stored now matches this page\./);
 
   // Where the key and the history were, step by step.
   assert.deepEqual(where.connect, ["bank-keep/hold/simplefin_access", "bank-keep/phone.json", "bank-session/bank/data/simplefin_access"]);

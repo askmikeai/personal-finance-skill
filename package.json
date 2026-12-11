@@ -5,6 +5,7 @@
     "test:browser": "node tests/dashboard.test.cjs",
     "test:phone": "node tests/phone.test.cjs",
     "test:phone:pyodide": "node --test tests/phone_pyodide.test.mjs",
+    "test:phone:worker": "node --test tests/phone_worker.test.mjs",
     "test:phone:live": "node tests/phone_live.test.cjs"
   },
   "devDependencies": {

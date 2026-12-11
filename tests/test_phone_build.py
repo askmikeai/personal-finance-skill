@@ -328,7 +328,7 @@ class Publishing(unittest.TestCase):
         self.assertIn("    needs: build", self.jobs["publish"])
         ran = [line.split("run:", 1)[1].strip() for line in self.jobs["test"] if "run:" in line]
         self.assertEqual(ran, ["npm ci --ignore-scripts", "npx playwright install $DEPS chromium webkit", "python -m unittest discover -s tests",
-                               "node --test tests/phone_pyodide.test.mjs", "npm run test:phone"])
+                               "node --test tests/phone_pyodide.test.mjs", "node --test tests/phone_worker.test.mjs", "npm run test:phone"])
         self.assertEqual([line.split("os:", 1)[1].strip() for line in self.jobs["test"] if "- os:" in line], ["ubuntu-24.04", "macos-15"],
                          "Chrome's engine and Safari's, on Linux and on a Mac")
         self.assertNotIn("continue-on-error", self.text)
