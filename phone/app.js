@@ -302,32 +302,49 @@ async function shareAddress(button) {
   setTimeout(() => { button.textContent = label; }, 2500);
 }
 
-// Copies the SimpleFIN key to the phone's clipboard, so its owner can put it in a password manager.
-// The key goes from the program to the clipboard and nowhere else: it is never put on a screen.
-async function copyKey(button) {
+// What the page says around each thing the program hands over to be copied. There are two: the SimpleFIN key, for
+// its owner's password manager, and the summary to paste into an AI chat, which has no key in it.
+const COPIES = {
+  key_copy: {
+    refused: "This browser will not let the page copy. Use “Remember on this phone” instead.",
+    failed: "This browser would not copy the key. Use “Remember on this phone” instead, or try again.",
+    done: "Copied. Paste it somewhere safe.",
+  },
+  ai_copy: {
+    refused: "This browser will not let the page copy. Press and hold the summary below, choose Select All, then Copy.",
+    failed: "This browser would not copy the summary. Press and hold the text below, choose Select All, then Copy.",
+    done: "Copied. Now paste it into your chat.",
+  },
+};
+
+// Copies what the program hands over to the phone's clipboard. It goes from the program to the clipboard and
+// nowhere else. The key is never put on a screen; the summary is the text already shown on its screen.
+async function copyOut(button) {
+  const says = COPIES[button.dataset.copy];
+  if (!says) return;
   if (working || !ready || !navigator.clipboard) {
-    if (!navigator.clipboard) trouble("This browser will not let the page copy. Use “Remember on this phone” instead.");
+    if (!navigator.clipboard) trouble(says.refused);
     return;
   }
   working = true;
   const label = button.textContent;
   let answer = null;
-  const key = send(button.dataset.copy, {}).then((out) => {
+  const handed = send(button.dataset.copy, {}).then((out) => {
     answer = out;
-    if (!out.ok || typeof out.copy !== "string" || !out.copy) throw new Error("no key");
+    if (!out.ok || typeof out.copy !== "string" || !out.copy) throw new Error("nothing to copy");
     return out.copy;
   });
-  key.catch(() => {});
+  handed.catch(() => {});
   let copied = false;
   try {
     // Safari lets a page copy only while a tap is being handled, so the clipboard is handed a promise now and
-    // the key when it arrives.
-    const text = key.then((value) => new Blob([value], { type: "text/plain" }));
+    // the text when it arrives.
+    const text = handed.then((value) => new Blob([value], { type: "text/plain" }));
     await navigator.clipboard.write([new ClipboardItem({ "text/plain": text })]);
     copied = true;
   } catch {
     try {
-      await navigator.clipboard.writeText(await key);   // browsers that take only plain text
+      await navigator.clipboard.writeText(await handed);   // browsers that take only plain text
       copied = true;
     } catch {
       copied = false;
@@ -336,14 +353,14 @@ async function copyKey(button) {
     working = false;
   }
   if (answer && answer.ok && typeof answer.html === "string") {
-    show(answer);    // there was no key to copy, and the program sent a screen saying so
+    show(answer);    // there was nothing to copy, and the program sent a screen saying so
     return;
   }
   if (!copied) {
-    trouble("This browser would not copy the key. Use “Remember on this phone” instead, or try again.");
+    trouble(says.failed);
     return;
   }
-  button.textContent = "Copied. Paste it somewhere safe.";
+  button.textContent = says.done;
   setTimeout(() => { button.textContent = label; }, 4000);
 }
 
@@ -355,7 +372,7 @@ screen.addEventListener("click", (event) => {
   }
   const copy = event.target.closest("button[data-copy]");
   if (copy) {
-    if (!copy.disabled) copyKey(copy);
+    if (!copy.disabled) copyOut(copy);
     return;
   }
   const button = event.target.closest("button[data-cmd]");

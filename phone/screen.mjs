@@ -36,6 +36,7 @@ export const ALLOWED = /* allowed:start */ {
   "li": ["title"],
   "option": ["selected", "value"],
   "p": ["class", "role"],
+  "pre": ["class"],
   "section": ["class", "id"],
   "select": ["name"],
   "span": ["class", "data-w"],
@@ -51,6 +52,8 @@ export const BOXES = /* boxes:start */ {
   "files": {"type": "file"},
   "separate": {"type": "checkbox"},
   "remember": {"type": "checkbox"},
+  "balances": {"type": "checkbox"},
+  "people": {"type": "checkbox"},
   "token": {"type": "text", "autocomplete": "off"},
   "username": {"type": "text", "autocomplete": "username", "class": "aside", "value": "SimpleFIN key"},
   "key": {"type": "password", "autocomplete": "current-password"}
@@ -82,7 +85,7 @@ const VALUES = new Map(Object.entries({
   "a.rel": one("noopener noreferrer"),
   "a.target": one("_blank"),
   "button.data-cmd": command,
-  "button.data-copy": one("key_copy"),   // the one thing the program hands over to be copied (phone/app.js)
+  "button.data-copy": one("key_copy", "ai_copy"),   // the two things the program hands over to be copied (phone/app.js)
   "button.data-share": (value, links) => https(value) && links.has(value),
   "button.type": one("button", "submit"),
   "form.data-cmd": command,

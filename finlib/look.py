@@ -874,7 +874,7 @@ def _month(month: str) -> str:
     return f"{date(int(month[:4]), int(month[5:7]), 1):%b %Y}"
 
 
-def stream_line(s: dict, names: dict[str, str], made: str) -> str:
+def stream_line(s: dict, names: dict[str, str], made: str, synced: bool = False) -> str:
     amount = ("" if s.get("fixed", not s["variable"]) else "about ") + money(s["typical_cents"])
     where = ", ".join(names.get(a, a) for a in s["accounts"])
     line = f"- {s['name']}: {amount} {s['cadence'].lower()} = {money(s['per_year_cents'])} a year. On {where}. Last charged {_day(s['last_date'])}"
@@ -882,40 +882,26 @@ def stream_line(s: dict, names: dict[str, str], made: str) -> str:
         if s["next_date"] >= made:
             line += f", next about {_day(s['next_date'])}"
         elif s["next_date"] > s.get("data_end", made):
-            line += f", due again about {_day(s['next_date'])}, after these files end"    # not late: the files stop before it
+            # not late: the files (or the history sync has brought in) stop before it
+            line += f", due again about {_day(s['next_date'])}, after " + ("this history ends" if synced else "these files end")
         else:
-            line += f", was due again about {_day(s['next_date'])} and is not in these files"
+            line += f", was due again about {_day(s['next_date'])} and is not in " + ("this history" if synced else "these files")
     return line + "."
 
 
-def render(look: dict) -> str:
-    names = look["names"]
-    r = look["range"]
-    files = sum(len(a["files"]) for a in look["accounts"])
-    out = [f"QUICK LOOK, made {_day(look['made'])}",
-           f"Read {files} file{'s' * (files != 1)} as {len(look['accounts'])} account{'s' * (len(look['accounts']) != 1)}: "
-           f"{look['transactions']:,} transactions, {_day(r['from'])} to {_day(r['to'])}.", ""]
-    out.append("== ACCOUNTS ==")
-    for a in look["accounts"]:
-        span = f", {_day(a['span'][0])} to {_day(a['span'][1])}" if a["span"] else ""
-        files_text = ", ".join(a["files"]) if len(a["files"]) <= 3 else f"{len(a['files'])} files, {a['files'][0]} and others"
-        out.append(f"- {a['name']}: {KIND_WORDS[a['kind']]}, {a['rows']:,} transactions{span}. From {files_text}.")
-        out.append(f"  Counted as spending {money(a['spent_cents'])}, as money in {money(a['came_in_cents'])}, "
-                   f"as payments, transfers or investing {money(a['moved_cents'])}.")
-        if a["weak"]:
-            other = "card" if a["kind"] == "bank" else "bank"
-            out.append(f"  GUESS: read as a {KIND_WORDS[a['kind']]} because {a['why']}. If it is a "
-                       f"{KIND_WORDS['credit' if other == 'card' else 'bank']}, add --{other} \"{a['files'][0]}\".")
-        out += [f"  GUESS: {note}" for note in a["notes"]]
-        out += [f"  MATCHED: {note}" for note in a["matched"]]
-    for item in look["left_out"]:
-        out.append(f"- LEFT OUT: {item['file']} {item['reason']}")
-    out += [f"- NOTE: {note}" for note in look["notes"]]
-    out += [f"WARNING: {w}" for w in look["warnings"]]
+def findings_lines(look: dict, names: dict[str, str] | None = None) -> list[str]:
+    """What the look found, as lines of plain text: what is worth a second look, the regular charges, and spending.
+
+    render() puts the files and accounts in front of these lines. names says what to call each account, for a
+    reader who should not see the look's own names for them (finlib/ai_summary.py)."""
+    names = look["names"] if names is None else names
+    synced = bool(look.get("synced"))    # filled by bank sync: the lines speak of the history, not of files
+    these = "this history" if synced else "these files"
+    out: list[str] = []
 
     def charges(rows: list[dict]) -> None:
         for s in rows:
-            out.append(stream_line(s, names, look["made"]))
+            out.append(stream_line(s, names, look["made"], synced))
             c = s["cancel"]
             if c.get("known"):
                 out.append(f"  How to {'lower it' if c['type'] == 'bill' else 'cancel'}: {c['how']}" + (f" {c['url']}" if c.get("url") else ""))
@@ -938,7 +924,7 @@ def render(look: dict) -> str:
         out += [f"- {f['text']}" for f in look["flags"]]
         if look["fees"]:
             parts = ", ".join(f"{f['name']} {money(f['total_cents'])} ({times(f['count'])})" for f in look["fees"][:6])
-            out.append(f"- Fees and interest in these files: {money(look['fees_total_cents'])}. {parts}.")
+            out.append(f"- Fees and interest in {these}: {money(look['fees_total_cents'])}. {parts}.")
 
     unnamed = [s for s in subs if s["unnamed"]]
     section("SUBSCRIPTIONS", subs)
@@ -969,14 +955,15 @@ def render(look: dict) -> str:
                 for s in look["possible"]]
     if look["stopped"]:
         out += ["", f"== STOPPED: {len(look['stopped'])} ==",
-                "No charge lately on these accounts. If you still use one, it is being billed somewhere these files don't show."]
+                "No charge lately on these accounts. If you still use one, it is being billed somewhere "
+                + ("these accounts do not show." if synced else "these files don't show.")]
         out += [f"- {s['name']}: was {money(s['typical_cents'])} {s['cadence'].lower()}, last charged {_day(s['last_date'])}."
                 for s in look["stopped"]]
 
     out += ["", "== SPENDING ==", "Card payments, transfers between your own accounts and investing are left out."]
     if look["average_cents"] is not None:
         n = len(look["full_months"])
-        out.append(f"Average: {money(look['average_cents'])} a month over the {n} full month{'s' * (n != 1)} in these files "
+        out.append(f"Average: {money(look['average_cents'])} a month over the {n} full month{'s' * (n != 1)} in {these} "
                    f"({_month(look['full_months'][0])} to {_month(look['full_months'][-1])}).")
     else:
         out.append("No month is covered from start to finish, so there is no monthly average.")
@@ -992,6 +979,35 @@ def render(look: dict) -> str:
     if look["merchants"]:
         out.append(f"Biggest payees ({scope}): " + ", ".join(f"{m['name']} {_whole(round(m['cents'] / divide))}"
                                                              for m in look["merchants"][:8]) + ".")
+    return out
+
+
+def render(look: dict) -> str:
+    names = look["names"]
+    r = look["range"]
+    files = sum(len(a["files"]) for a in look["accounts"])
+    out = [f"QUICK LOOK, made {_day(look['made'])}",
+           f"Read {files} file{'s' * (files != 1)} as {len(look['accounts'])} account{'s' * (len(look['accounts']) != 1)}: "
+           f"{look['transactions']:,} transactions, {_day(r['from'])} to {_day(r['to'])}.", ""]
+    out.append("== ACCOUNTS ==")
+    for a in look["accounts"]:
+        span = f", {_day(a['span'][0])} to {_day(a['span'][1])}" if a["span"] else ""
+        files_text = ", ".join(a["files"]) if len(a["files"]) <= 3 else f"{len(a['files'])} files, {a['files'][0]} and others"
+        out.append(f"- {a['name']}: {KIND_WORDS[a['kind']]}, {a['rows']:,} transactions{span}. From {files_text}.")
+        out.append(f"  Counted as spending {money(a['spent_cents'])}, as money in {money(a['came_in_cents'])}, "
+                   f"as payments, transfers or investing {money(a['moved_cents'])}.")
+        if a["weak"]:
+            other = "card" if a["kind"] == "bank" else "bank"
+            out.append(f"  GUESS: read as a {KIND_WORDS[a['kind']]} because {a['why']}. If it is a "
+                       f"{KIND_WORDS['credit' if other == 'card' else 'bank']}, add --{other} \"{a['files'][0]}\".")
+        out += [f"  GUESS: {note}" for note in a["notes"]]
+        out += [f"  MATCHED: {note}" for note in a["matched"]]
+    for item in look["left_out"]:
+        out.append(f"- LEFT OUT: {item['file']} {item['reason']}")
+    out += [f"- NOTE: {note}" for note in look["notes"]]
+    out += [f"WARNING: {w}" for w in look["warnings"]]
+
+    out += findings_lines(look, names)
 
     out += ["", "== WHAT THIS LOOK CANNOT SEE ==",
             "- Balances, due dates and card interest rates are not read, even where a file has them, so there is no "

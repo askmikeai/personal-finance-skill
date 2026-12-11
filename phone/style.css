@@ -33,3 +33,7 @@ background:var(--surface-1);border-top:1px solid var(--border);text-align:center
 #busy[hidden],#busy-stop[hidden]{display:none}
 #busy-stop{max-width:320px;margin:10px auto 0}
 #screen[aria-busy=true]{opacity:.55}
+a.btn{box-sizing:border-box;text-align:center;text-decoration:none}
+.copytext{margin:12px 0 0;padding:12px;max-height:60vh;overflow:auto;border-radius:10px;border:1px solid var(--border);
+background:var(--wash);color:var(--text-primary);font:13px/1.45 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+white-space:pre-wrap;overflow-wrap:anywhere;-webkit-user-select:text;user-select:text}
