@@ -165,6 +165,9 @@
     const max = context.displayMode === "fullscreen" ? 0 : Number(dims.maxHeight) || 0;
     const tab = currentTab();
     parts = app.hidden ? [] : partsOf(tab);
+    const tabs = $("tabs");
+    inView(tabs, tabs && tabs.querySelector('[aria-selected="true"]'));
+    edges(tabs);
     if (!max || parts.length < 2) return soon();
     root.style.height = "max-content";
     const natural = root.getBoundingClientRect().height;
@@ -182,6 +185,8 @@
       return b;
     }));
     parts.forEach((part, i) => { if (i !== pick) part.els.forEach(el => el.setAttribute("data-chat-hidden", "")); });
+    inView(bar, bar.children[pick]);
+    edges(bar);
     // what is left of the frame for the part, under the header and the buttons, with room for the line under it
     const top = app.getBoundingClientRect().top + window.scrollY;
     const room = Math.max(160, Math.floor(max - top - 44));
@@ -192,10 +197,43 @@
   let laying = false;
   const relayout = () => { if (!laying) { laying = true; requestAnimationFrame(() => { laying = false; layout(); }); } };
 
+  // ---------- the chat's own look: its colors, corners, hairlines, shadows and sizes (MCP Apps: hostContext.styles)
+  // Claude can hand a page its design tokens, so that what the page draws looks like the chat around it. They are
+  // put on the page as they come, by name; the page's CSS uses them where they are given and Claude's published
+  // values where they are not (dashboard/chat.css). Not the chat's font: it would be fetched from the chat's servers,
+  // and this page fetches nothing, so a font named here would fall back to whatever the phone has for it.
+  const TOKEN = /^--(?:color|border|shadow|font-weight|font-text|font-heading)-[a-z0-9-]{1,60}$/;
+  function look(styles) {
+    if (!styles || typeof styles !== "object") return;
+    const vars = styles.variables;
+    if (vars && typeof vars === "object") {
+      for (const [name, value] of Object.entries(vars)) {
+        if (TOKEN.test(name) && typeof value === "string" && value.length <= 300 && !/url\(|[;{}<>\\]/i.test(value)) root.style.setProperty(name, value);
+      }
+    }
+  }
+
+  // ---------- a row that scrolls sideways shows its chosen button, not half of one
+  function inView(bar, chosenButton) {
+    if (!bar || !chosenButton || bar.scrollWidth <= bar.clientWidth) return;
+    const left = chosenButton.offsetLeft - bar.offsetLeft, right = left + chosenButton.offsetWidth;
+    if (left < bar.scrollLeft + 16) bar.scrollLeft = Math.max(0, left - 16);
+    else if (right > bar.scrollLeft + bar.clientWidth - 16) bar.scrollLeft = right - bar.clientWidth + 16;
+  }
+  function edges(bar) {             // fades where there is more to scroll to, so a cut-off button reads as "more"
+    if (!bar) return;
+    bar.toggleAttribute("data-more-left", bar.scrollLeft > 2);
+    bar.toggleAttribute("data-more-right", bar.scrollLeft + bar.clientWidth < bar.scrollWidth - 2);
+  }
+
   // ---------- the chat's theme, size and display mode
   function apply(changed) {
     context = Object.assign({}, context, changed || {});
+    if (changed && changed.styles) look(changed.styles);
     if (context.theme === "dark" || context.theme === "light") root.setAttribute("data-theme", context.theme);
+    root.setAttribute("data-platform", ["mobile", "desktop", "web"].includes(context.platform) ? context.platform : "web");
+    const can = context.deviceCapabilities || {};
+    root.toggleAttribute("data-touch", can.touch === true);
     const inset = context.safeAreaInsets;
     for (const side of ["top", "right", "bottom", "left"]) root.style.setProperty("--inset-" + side, ((inset && Number(inset[side])) || 0) + "px");
     root.setAttribute("data-mode", context.displayMode === "fullscreen" ? "fullscreen" : "inline");
@@ -209,6 +247,10 @@
   }
   function chrome() {
     const tabs = $("tabs");
+    if (tabs && !tabs.dataset.watched) {
+      tabs.dataset.watched = "1";
+      tabs.addEventListener("scroll", () => edges(tabs), { passive: true });
+    }
     if (tabs && !$("chat-whole")) {
       const whole = document.createElement("button");
       whole.type = "button";
@@ -228,6 +270,7 @@
       bar.className = "chat-parts";
       bar.setAttribute("aria-label", "Parts of this tab");
       bar.hidden = true;
+      bar.addEventListener("scroll", () => edges(bar), { passive: true });
       app.before(bar);
       const more = document.createElement("p");
       more.className = "chat-more muted small";

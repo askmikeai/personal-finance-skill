@@ -63,7 +63,7 @@ HOST_SETTINGS = {"$schema": "https://openapi.vercel.sh/vercel.json",
                  "functions": {"api/index.py": {"maxDuration": 300}}}
 ROBOTS = "User-agent: *\nDisallow: /\n"
 WRITTEN = ("finlib", "dashboard", "api", "public", "vercel.json", "build.json")   # what a build writes, and all a rebuild removes
-PAGE_FILES = ("index.html", "style.css", "charts.js", "app.js", "chat.js")          # what screens_page.py puts together
+PAGE_FILES = ("index.html", "style.css", "chat.css", "charts.js", "app.js", "chat.js")   # what screens_page.py puts together
 
 
 def _git(*args: str) -> str:

@@ -123,8 +123,16 @@ async function onAPhone(browser, engine) {
   // the cards, one part of Today at a time
   const parts = await view.locator("#chat-parts button").allTextContents();
   assert.ok(parts.includes("Your cards") && parts.includes("Your bank accounts") && parts.includes("To do"), parts.join(" | "));
+  const lowest = async (which) => view.locator(which).evaluateAll((all) => Math.min(...all.map((b) => b.getBoundingClientRect().height)));
+  assert.ok(await lowest("#tabs button") >= 44, "every tab is a finger tall");
+  assert.ok(await lowest("#chat-parts button") >= 36, "every part's button is a finger tall");
   await view.locator("#chat-parts button", { hasText: "Your cards" }).click();
   await view.locator("#wallet-card:not([data-chat-hidden]) .pcard").first().waitFor();
+  const [inside, bar] = await view.locator("#chat-parts").evaluate((row) => {
+    const b = row.querySelector('[aria-pressed="true"]').getBoundingClientRect(), r = row.getBoundingClientRect();
+    return [b.left >= r.left - 1 && b.right <= r.right + 1, `${Math.round(b.left)}-${Math.round(b.right)} in ${Math.round(r.left)}-${Math.round(r.right)}`];
+  });
+  assert.ok(inside, `the part that was picked is in view, not cut off: ${bar}`);
   assert.equal(await view.locator("#accounts-card").isVisible(), false, "one part at a time");
   const wallet = await view.locator("#wallet").textContent();
   assert.match(wallet, /Not sent/, "a minimum the bank does not send is said to be not sent, never $0");
@@ -210,6 +218,50 @@ async function onAComputer(browser, engine) {
   await page.close();
 }
 
+// Claude can hand the page its own design tokens (MCP Apps: hostContext.styles). The page takes them, by name, and
+// nothing that could load something from elsewhere.
+async function inClaudesLook(browser, engine) {
+  const styles = {
+    variables: {
+      "--color-text-primary": "rgb(1, 2, 3)", "--font-sans": "Georgia, serif", "--border-radius-xl": "3px",
+      "--font-heading-2xl-size": "31px",
+      "--color-text-danger": "url(https://example.invalid/x.png)", "--color-text-success": "red; background: url(x)",
+      "--not-a-token": "rgb(9, 9, 9)",
+    },
+    css: { fonts: '@font-face { font-family: "Chat Sans"; src: local("Helvetica"); }' },
+  };
+  const { page, view, asked, errors, shot } = await open(browser, engine, { width: 390, height: 844 }, ANSWERS.full, {
+    theme: "light", displayMode: "inline", availableDisplayModes: ["inline", "fullscreen"], platform: "mobile",
+    containerDimensions: { width: 390, maxHeight: 4000 }, deviceCapabilities: { touch: true, hover: false }, styles,
+  }, "claude-look");
+  await view.locator("#subtitle").filter({ hasText: "transactions" }).waitFor({ timeout: 20_000 });
+  const seen = await view.locator("#avail-card").evaluate((card) => {
+    const root = getComputedStyle(document.documentElement), h2 = card.querySelector("h2");
+    return { color: getComputedStyle(h2).color, font: getComputedStyle(h2).fontFamily, corner: getComputedStyle(card).borderTopLeftRadius,
+      figure: getComputedStyle(card.querySelector(".avail-amount")).fontSize,
+      danger: root.getPropertyValue("--color-text-danger"), success: root.getPropertyValue("--color-text-success"),
+      other: root.getPropertyValue("--not-a-token"), fonts: (document.getElementById("chat-fonts") || {}).textContent || "" };
+  });
+  assert.equal(seen.color, "rgb(1, 2, 3)", "Claude's text color");
+  assert.doesNotMatch(seen.font, /Georgia/, "not the chat's font, which the page could not fetch: the phone's own");
+  assert.match(seen.font, /apple-system|system-ui/, "the phone's own font");
+  assert.equal(seen.corner, "3px", "Claude's corners");
+  assert.equal(seen.figure, "31px", "Claude's size for a big figure");
+  assert.equal(seen.danger.trim(), "", "a token that would load something is left out");
+  assert.equal(seen.success.trim(), "", "a token that would break out of its value is left out");
+  assert.equal(seen.other.trim(), "", "only design tokens are taken");
+  assert.equal(seen.fonts, "", "the chat's font files are not asked for");
+  await shot("today");
+  await page.evaluate(() => window.change({ styles: { variables: { "--color-text-primary": "rgb(4, 5, 6)" } } }));
+  await view.locator("#avail-card h2").evaluate((h2) => new Promise((done) => {
+    const check = () => (getComputedStyle(h2).color === "rgb(4, 5, 6)" ? done() : requestAnimationFrame(check));
+    check();
+  }));
+  assert.deepEqual(asked, [], "a font the chat names is not fetched from anywhere by the page");
+  assert.deepEqual(errors, []);
+  await page.close();
+}
+
 async function withoutScreens(browser, engine) {
   const cases = [
     ["no_balances", "This answer came without screens."],
@@ -235,8 +287,9 @@ async function withoutScreens(browser, engine) {
     try {
       await onAPhone(browser, engine);
       await onAComputer(browser, engine);
+      await inClaudesLook(browser, engine);
       await withoutScreens(browser, engine);
-      console.log(`${engine}: the screens draw in a chat, a part at a time on a phone, and ask nothing of the network`);
+      console.log(`${engine}: the screens draw in a chat, in its look, a part at a time on a phone, and ask nothing of the network`);
     } finally {
       await browser.close();
     }
