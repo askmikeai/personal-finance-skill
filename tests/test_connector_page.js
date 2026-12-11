@@ -59,7 +59,7 @@ function keyPage(clipboard) {
   const heard = {};
   const did = [];
   const button = { textContent: "Copy my key" };
-  const box = { value: "Basic made-up-key", type: "password", focus: () => did.push("focus"), select: () => did.push("select") };
+  const box = { value: "made-up-key", type: "password", focus: () => did.push("focus"), select: () => did.push("select") };
   vm.runInNewContext(script("_COPY"), {
     document: { addEventListener: (kind, fn) => { heard[kind] = fn; }, getElementById: id => (id === "key" ? box : null) },
     navigator: clipboard ? { clipboard } : {},
@@ -75,7 +75,7 @@ test("the copy button puts the key on the clipboard and nowhere else", async () 
   assert.deepEqual(copied, []);
   page.click(true);
   await new Promise(resolve => setImmediate(resolve));
-  assert.deepEqual(copied, ["Basic made-up-key"]);
+  assert.deepEqual(copied, ["made-up-key"]);
   assert.equal(page.button.textContent, "Copied. Now add it to Claude.");
   assert.equal(page.box.type, "password", "the key stays hidden");
 });

@@ -28,7 +28,8 @@ import phone_bank  # noqa: E402
 from finlib import connector, simplefin  # noqa: E402
 from finlib.simplefin import SimpleFinError  # noqa: E402
 
-KEY = phone_bank.LOGIN                       # "Basic " + the made-up login: what a person gives Claude
+KEY = phone_bank.LOGIN                       # "Basic " + the made-up login: one of the ways Claude can send the key
+SHOWN = KEY.split()[1]                       # the key as the setup page gives it: one word, with nothing in front
 SECRETS = (phone_bank.PASSWORD, phone_bank.USER, phone_bank.KEY, phone_bank.TOKEN, "MADE-UP-TOKEN",
            KEY, KEY.split()[1], "in-memory")
 DIGITS = ("1234", "2345", "4821", "7710", "5678")     # the made-up accounts' last digits
@@ -487,11 +488,15 @@ class Setup(Case):
         status, head, html = self.page("POST", "/key", ("token=" + urllib.parse.quote(phone_bank.TOKEN[:30] + " \n" + phone_bank.TOKEN[30:])).encode())
         self.assertEqual(status, 200)
         self.assertEqual(len(self.claims), 1, "one request to SimpleFIN, never a second")
-        self.assertIn(f'<input id="key" type="password" readonly value="{KEY}" aria-label="Your key">', html)
-        self.assertEqual(html.count(KEY.split()[1]), 1, "the key is on the page once, in the box that hides it")
+        self.assertIn(f'<input id="key" type="password" readonly value="{SHOWN}" aria-label="Your key">', html)
+        self.assertEqual(html.count(SHOWN), 1, "the key is on the page once, in the box that hides it")
         link = ("https://claude.ai/customize/connectors?modal=add-custom-connector&amp;connectorName=Money%20Check"
                 "&amp;connectorUrl=https%3A%2F%2Fmoney.example%2Fmcp")
         self.assertIn(f'<a class="btn" href="{link}" target="_blank" rel="noopener noreferrer">Add to Claude</a>', html)
+        # The second button is the same link, marked the way Claude's app leaves a link to the browser on an iPhone.
+        self.assertIn(f'<a class="btn quiet" href="{link}#no_universal_links" target="_blank" rel="noopener noreferrer">'
+                      "Add in the browser instead</a>", html)
+        self.assertEqual(html.count("https://claude.ai/"), 2, "two links, both to Claude's own add box, and neither holds the key")
         self.assertIn("<code>https://money.example/mcp</code>", html)
         self.assertIn("Never paste it into a chat.", html)
         policy = head["Content-Security-Policy"]
@@ -500,6 +505,17 @@ class Setup(Case):
         self.assertEqual(head["Cache-Control"], "no-store")
         self.assertEqual(self.folders(), [], "nothing is written anywhere")
         self.assertEqual(self.asked, [], "and the accounts are not read")
+
+    def test_the_key_the_page_gives_is_one_word_and_is_read_back_however_claude_sends_it(self):
+        _status, _head, html = self.page("POST", "/key", b"token=" + phone_bank.TOKEN.encode())
+        shown = re.search(r'<input id="key" type="password" readonly value="([^"]*)"', html).group(1)
+        self.assertRegex(shown, r"\A[A-Za-z0-9+/]+={0,2}\Z", "no space and no word in front: it fits an API key box and a header alike")
+        # Claude's box sends an API key as "Authorization: Bearer" or with nothing in front, or in a header of its own.
+        for sent in (shown, "Bearer " + shown, "bearer  " + shown, "Basic " + shown, "Bearer Basic " + shown):
+            self.assertEqual(connector.access_from(sent), phone_bank.KEY, sent)
+        for words in ("choose <b>API key</b>", "choose <b>No sign-in</b>, open <b>Request headers</b>", "<code>authorization</code>",
+                      "Claude cannot change a key once it is saved"):
+            self.assertIn(words, html)
 
     def test_the_policy_allows_exactly_the_style_and_script_the_page_holds(self):
         def allowed(policy: str, what: str) -> list[str]:
@@ -531,7 +547,7 @@ class Setup(Case):
         self.wire()
         status, _head, html = self.page("POST", "/key", b"token=" + phone_bank.TOKEN.encode(), claimer=None)
         self.assertEqual(status, 200)
-        self.assertIn(f'value="{KEY}"', html)
+        self.assertIn(f'value="{SHOWN}"', html)
         self.assertEqual(self.wired, [{"method": "POST", "url": phone_bank.CLAIM, "key": None, "agent": simplefin.USER_AGENT,
                                        "timeout": connector.WAIT}], "one request, to the bridge, with no key in it")
         # The same token again: SimpleFIN turns it away, the page says why, and that is counted.
@@ -589,10 +605,10 @@ class Setup(Case):
 
     def test_what_a_token_was_traded_for_elsewhere_gives_the_same_key_without_asking_simplefin(self):
         # Someone who traded their token on the phone page, or on a computer, has an address or a key and no token left.
-        for pasted in (phone_bank.KEY, "  " + phone_bank.KEY + "\n", KEY, "basic " + KEY.split()[1]):
+        for pasted in (phone_bank.KEY, "  " + phone_bank.KEY + "\n", KEY, "basic " + SHOWN, SHOWN, " " + SHOWN + " \n"):
             status, _head, html = self.page("POST", "/key", b"token=" + urllib.parse.quote(pasted).encode())
             self.assertEqual(status, 200, pasted)
-            self.assertIn(f'<input id="key" type="password" readonly value="{KEY}" aria-label="Your key">', html)
+            self.assertIn(f'<input id="key" type="password" readonly value="{SHOWN}" aria-label="Your key">', html)
             self.assertNotIn("made-up-password", html, "the address itself is not shown back")
         self.assertEqual(self.claims, [], "SimpleFIN was not asked, so nothing was used up")
         self.assertEqual(self.asked, [])
@@ -643,7 +659,7 @@ class Setup(Case):
             self.assertNotIn('id="key"', html, access)
             self.assertIn('role="alert"', html)
         self.assertEqual(connector.key_for("https://us%40er:p%3Aw%2F@beta-bridge.simplefin.org/simplefin/"),
-                         "Basic " + base64.b64encode(b"us@er:p:w/").decode(), "a login is passed on as SimpleFIN wrote it")
+                         base64.b64encode(b"us@er:p:w/").decode(), "a login is passed on as SimpleFIN wrote it")
 
     def test_other_addresses(self):
         self.assertEqual(self.page("GET", "/key")[:2], (303, {"Location": "/", "Cache-Control": "no-store"}))

@@ -44,10 +44,12 @@ You need a SimpleFIN account with your banks connected, and a Claude account. Wh
 1. **At SimpleFIN,** create a new setup token and copy it. A token works once.
 2. **Open the setup page** and paste the token. Tap **Get my key** once. The button locks after one tap, because a second send of a used token would show an error in place of your key. Keep the page open until the next one shows.
 3. **Copy your key.** It is shown once. Treat it like a password, and never paste it into a chat.
-4. **Tap "Add to Claude".** Claude opens its "Add custom connector" box with the name and address filled in. For sign-in choose **API key** and paste your key, then **Add**. If there is no API key choice, open **Request headers**, pick `authorization` and paste the key as its value.
+4. **Tap "Add to Claude".** Claude opens its "Add custom connector" box with the name and address filled in. Where it asks how to sign in, choose **API key** and paste your key, leave "Send as" the way it is, then **Add**. If there is no API key choice, choose **No sign-in**, open **Request headers** (it can be under Advanced or Other options), pick `authorization` and paste the key as its value. Claude cannot change a key once it is saved: to fix a wrong paste, remove the connector and add it again.
 5. **In the Claude app,** start a chat, turn on Money Check under **+** then **Connectors**, and say: "Check my money."
 
-Anthropic documents adding a custom connector on the web. On a phone that means claude.ai in the phone's browser. That step has not been tried on a phone yet.
+**On a phone.** Anthropic's help pages describe adding a custom connector on the web and in the desktop app, and call installing connectors in the phone app a beta. The iPhone app does list the "Add custom connector" link among the links it opens (Anthropic's own app-link file, read December 10, 2026), so the button may open the app's own box. claude.ai in the phone's browser is the other way, and the setup page's second button, **Add in the browser instead**, asks for it: its link ends in a mark that the same file leaves to the browser. Neither has been tried on a phone yet.
+
+**If the box has no place for a key.** Anthropic's connector guide says a saved key, which it calls request headers, is available on every plan, Free included. A reply from a collaborator on Anthropic's issue tracker on November 29, 2026 called it a beta for a limited set of organizations. So an account may not have it yet. If you find no API key choice and no Request headers, also not under Advanced, this connector cannot be used from that account for now.
 
 Already traded your token somewhere else, such as on the [phone page](phone-page.md)? Paste the SimpleFIN address or the key you were given then into the setup page in place of a token. SimpleFIN is not asked again.
 
@@ -107,12 +109,12 @@ If you run a copy for other people, you are holding their trust: their keys and 
   - the setup page trades a token once, runs one small script of its own on each of its two pages, loads nothing from anywhere, and does not read a form sent from another website;
   - a built copy does a whole money check with only the files the build carried.
 - `tests/test_connector_page.js`: the setup page's button sends a token once however often it is tapped, and the copy button puts the key on the clipboard and nowhere else.
-- Each of those protections was taken out of a scratch copy of the code, one at a time, 45 in all. A test failed every time.
+- Each of those protections was taken out of a scratch copy of the code, one at a time, 49 in all. A test failed every time.
 - An independent read of the code found no way for one person's key or bank data to reach another person. It did find faults, which this version fixes: a redirect to another SimpleFIN site was followed with the key; one request could set off many at SimpleFIN; a request the host stopped could leave bank data on its disk for longer; two accounts with one name were mixed up; and this guide promised more than the code did about people's names and single charges.
 - By hand, on a computer: in Chrome's and Safari's engines at phone size, two taps on the setup page's button a moment apart sent the token once and showed the key, where without the lock the second tap replaced the key with an error. Against SimpleFIN's public test bank, with this version: one token trade, one account list and one money check, five requests in all, and no working folder left behind. Before the fixes above: the same requests over real HTTP.
 
 Not checked yet:
 
-- Claude itself adding and calling it, on a free plan or a paid one, on the web or in the phone app.
+- Claude itself adding and calling it, on a free plan or a paid one, on the web or in the phone app. That includes whether an account's Add box offers a place for the key at all.
 - A real person's key and real banks.
 - Running on a web host. The build has only been loaded the way a host would load it, on a computer. Whether the host's own logs stay as bare as this guide asks has to be looked at on the host.

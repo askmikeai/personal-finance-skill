@@ -85,7 +85,8 @@ KINDS_SAID = {"bank": "bank", "bank account": "bank", "checking": "bank", "savin
 
 NO_KEY = ("This connector was added without its key, so it cannot read anything. Tell the person: in Claude, open "
           "Connectors, remove Money Check, and add it again, choosing API key and pasting the key from the Money Check "
-          "setup page. Never ask the person to paste the key into this chat.")
+          "setup page. Where the box has no API key choice: No sign-in, then a request header named authorization "
+          "with the key as its value. Never ask the person to paste the key into this chat.")
 BAD_KEY = ("The key saved with this connector is not a Money Check key. Tell the person to remove the connector in "
            "Claude and add it again, pasting the whole key from the Money Check setup page. Never ask the person to "
            "paste the key into this chat.")
@@ -168,8 +169,9 @@ TOOLS = [
 
 # ------------------------------------------------------------------ the key
 
-# The key is "Basic " and a login in base64. Claude's dialog can also put "Bearer " in front of what was pasted, and
-# a person can paste the key without its first word, so both are read as the same key.
+# The key is a login in base64: one word with no space in it, so it fits whichever box Claude's dialog offers. Claude
+# can send it with "Bearer " in front or with nothing, in any of the headers below, and an earlier copy of this page
+# gave it with "Basic " in front. All of those are read as the same key.
 _KEY = re.compile(r"(?:bearer\s+)?(?:basic\s+)?([A-Za-z0-9+/]{4,600}={0,2})", re.I)
 KEY_HEADERS = ("authorization", "x-api-key", "x-auth-token")    # the header names Claude lets every connector use
 A_TOKEN = "a setup token"               # what access_from says when it was handed a setup token
@@ -179,7 +181,8 @@ CHANGED = "-changed"                    # what connector/build.py puts after the
 def key_for(access: str) -> str:
     """The key a person gives Claude, made from what SimpleFIN handed over for a setup token.
 
-    It is the access address's login, written the way a web login is sent: "Basic " and the login in base64.
+    It is the access address's login in base64, with nothing in front: one word, so that it goes into an "API key"
+    box and a request header alike. access_from reads it back however Claude then sends it.
     Raises SimpleFinError when the address is not on the one site this connector asks."""
     parts = simplefin._checked(access)
     if not parts.username or not parts.password:
@@ -188,7 +191,7 @@ def key_for(access: str) -> str:
         raise SimpleFinError("SimpleFIN returned a connection at an address this connector does not know. "
                              "Nothing was saved. Turn that connection off at SimpleFIN and tell whoever runs this page.")
     login = f"{urllib.parse.unquote(parts.username)}:{urllib.parse.unquote(parts.password)}"
-    return "Basic " + base64.b64encode(login.encode("utf-8")).decode("ascii")
+    return base64.b64encode(login.encode("utf-8")).decode("ascii")
 
 
 def access_from(header: str | None) -> str:
@@ -744,6 +747,12 @@ def install_link(address: str) -> str:
         {"modal": "add-custom-connector", "connectorName": TITLE, "connectorUrl": address}, quote_via=urllib.parse.quote)
 
 
+# On an iPhone with the Claude app, a tap on the link above opens the app. Claude's own list of the links its app
+# opens leaves out any link that ends like this, so the second button is a way to the same box in the browser
+# (claude.ai/.well-known/apple-app-site-association, read December 10, 2026). Elsewhere the ending changes nothing.
+IN_BROWSER = "#no_universal_links"
+
+
 def _key_page(build: dict, key: str, address: str) -> tuple[int, dict, bytes]:
     link = install_link(address)
     return _page(
@@ -756,12 +765,20 @@ def _key_page(build: dict, key: str, address: str) -> tuple[int, dict, bytes]:
         '<section class="card"><h2>2. Add the connector in Claude</h2><ol>'
         "<li>Tap the button below. Claude opens its <b>Add custom connector</b> box with the name and address filled in. "
         "Sign in if it asks.</li>"
-        "<li>For sign-in choose <b>API key</b> and paste your key. If there is no API key choice, open "
-        "<b>Request headers</b>, pick <code>authorization</code> and paste your key as its value.</li>"
+        "<li>Where it asks how to sign in, choose <b>API key</b> and paste your key. Leave “Send as” the way it is. "
+        "If there is no API key choice, choose <b>No sign-in</b>, open <b>Request headers</b> (it can be under "
+        "Advanced or Other options), pick <code>authorization</code> and paste your key as its value.</li>"
         "<li>Tap <b>Add</b>.</li></ol>"
         f'<a class="btn" href="{escape(link, quote=True)}" target="_blank" rel="noopener noreferrer">Add to Claude</a>'
-        f'<p class="muted small">If the button does nothing: in Claude open Connectors, Add, Add custom connector, and '
-        f"type the name <code>{TITLE}</code> and the address <code>{escape(address)}</code> yourself.</p></section>"
+        f'<a class="btn quiet" href="{escape(link + IN_BROWSER, quote=True)}" target="_blank" rel="noopener noreferrer">'
+        "Add in the browser instead</a>"
+        '<p class="muted small">Use the second button if the Claude app opens and you find no place for a key there.</p>'
+        f'<p class="muted small">If the button does nothing: in Claude open Connectors (under Customize or Settings), '
+        f"choose Add custom connector, and type the name <code>{TITLE}</code> and the address "
+        f"<code>{escape(address)}</code> yourself.</p>"
+        f'<p class="muted small">Claude cannot change a key once it is saved. If you pasted the wrong thing, remove {TITLE} '
+        "under Connectors and add it again. If you find no place for a key, also not under Advanced, your Claude account "
+        "may not have that yet: tell whoever gave you this page.</p></section>"
         '<section class="card"><h2>3. Ask Claude</h2>'
         "<p>Start a chat, turn on Money Check under <b>+</b> then <b>Connectors</b>, and say: “Check my money.”</p></section>"
         + _about(build), script=_COPY)
@@ -775,13 +792,20 @@ def _trade(build: dict, body: bytes, address: str, claimer) -> tuple[int, dict, 
     token = "".join("".join(form.get("token") or [""]).split())
     if not token:
         return _home(build, "Paste your SimpleFIN setup token first.")
-    if token[:5].lower() == "basic" or token[:4].lower() == "http":
-        # Not a token: what one was traded for somewhere else. SimpleFIN is not asked, and nothing can be used up.
-        try:
-            key = key_for(access_from("Basic " + token[5:]) if token[:5].lower() == "basic" else token)
-        except (ValueError, SimpleFinError):
+    # Not a token, but what one was traded for somewhere else: an address SimpleFIN gave, or a key from a page like
+    # this one, with or without "Basic" in front. SimpleFIN is not asked, and nothing can be used up.
+    worded = token[:5].lower() == "basic" or token[:4].lower() == "http"
+    try:
+        if token[:4].lower() == "http":
+            key = key_for(token)
+        else:
+            key = key_for(access_from(token[5:] if token[:5].lower() == "basic" else token))
+    except (ValueError, SimpleFinError):
+        if worded:
             return _home(build, "That is not a SimpleFIN setup token, and not a key or an address SimpleFIN gave for "
                                 "one. Copy the whole setup token from SimpleFIN and paste it here.")
+        key = None    # a setup token, or nothing this page knows: the trade below says which
+    if key is not None:
         return _key_page(build, key, address)
     try:
         key = key_for((claimer or _claim)(token))    # one request, never tried twice
