@@ -221,9 +221,9 @@ class Reading(Case):
         text, wrong = self.call("list_my_accounts")
         self.assertFalse(wrong)
         self.assertTrue(text.startswith("MY ACCOUNTS AT SIMPLEFIN, read Dec 1, 2026\n"))
-        for line in ("- Wells Fargo Checking: bank account (a guess from its name). $1,750.00 available as of Dec 1, 2026.",
-                     "- Capital One Card (1): credit card (a guess from its name). Owes $250.00 as of Dec 1, 2026.",
-                     "- Capital One Card (2): credit card", "- Fidelity Brokerage: investment account (a guess from its name). Worth $6,140.00"):
+        for line in ("- Wells Fargo Checking: bank account (a guess from its names). $1,750.00 available as of Dec 1, 2026.",
+                     "- Capital One Card (1): credit card (a guess from its names). Owes $250.00 as of Dec 1, 2026.",
+                     "- Capital One Card (2): credit card", "- Fidelity Brokerage: investment account (a guess from its names). Worth $6,140.00"):
             self.assertIn(line, text)
         self.assertEqual([(start, balances_only) for _access, start, _end, balances_only in self.asked], [(None, True)])
 

@@ -455,7 +455,7 @@ def _accounts_text(rows: list[dict], state: dict, names: dict[str, str], today: 
             continue
         account = listed.get(row["sf"]) or {}
         balance = (" " + ai_summary._balance(account, row["kind"])) if account.get("balance_cents") is not None else ""
-        out.append(f"- {name}: {KIND_WORDS[row['kind']]} (a guess from its name).{balance}")
+        out.append(f"- {name}: {KIND_WORDS[row['kind']]} (a guess from its names).{balance}")
     if not rows:
         out.append("SimpleFIN lists no accounts for this key. Banks are connected at bridge.simplefin.org.")
     if said:
