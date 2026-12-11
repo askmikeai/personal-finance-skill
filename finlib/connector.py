@@ -81,6 +81,9 @@ DATABASE = "finances.db"
 SCREENS_URI = "ui://money-check/screens"
 SCREENS_TYPE = "text/html;profile=mcp-app"
 SCREENS_KEY = "askmikeai-money/screens"
+# The handshake says this server has screens, by the MCP Apps extension's name (SEP-1865, SEP-1724). Claude gives
+# no error when a server leaves this out; it just shows no screens.
+UI_EXTENSION = "io.modelcontextprotocol/ui"
 SCREENS_ROOM = 80_000                   # characters of that data at most. Claude takes about 150,000 in one answer,
                                         # text and all, and MAX_TEXT is 60,000 of them.
 # What sits in the working folder where the program expects a key. It is never sent: every request to SimpleFIN is
@@ -706,7 +709,8 @@ def _message(message, headers: dict, today: date | None, fetcher) -> dict | None
         asked = params.get("protocolVersion")
         return _answer(ident, {
             "protocolVersion": asked if asked in PROTOCOLS else PROTOCOLS[0],
-            "capabilities": {"tools": {"listChanged": False}, "resources": {}},
+            "capabilities": {"tools": {"listChanged": False}, "resources": {},
+                             "extensions": {UI_EXTENSION: {"mimeTypes": [SCREENS_TYPE]}}},
             "serverInfo": {"name": NAME, "title": TITLE, "version": VERSION},
             "instructions": INSTRUCTIONS})
     if method == "ping":

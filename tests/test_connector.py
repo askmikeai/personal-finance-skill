@@ -164,7 +164,9 @@ class Handshake(Case):
         self.assertEqual((status, head["Content-Type"], head["Cache-Control"]), (200, "application/json", "no-store"))
         result = out["result"]
         self.assertEqual(result["protocolVersion"], "2025-06-18", "a version this server speaks is answered with itself")
-        self.assertEqual(result["capabilities"], {"tools": {"listChanged": False}, "resources": {}})
+        self.assertEqual(result["capabilities"], {"tools": {"listChanged": False}, "resources": {}, "extensions": {
+            "io.modelcontextprotocol/ui": {"mimeTypes": ["text/html;profile=mcp-app"]}}},
+            "the handshake says there are screens, or Claude shows none")
         self.assertEqual(result["serverInfo"]["name"], "money-check")
         self.assertIn("read-only", result["instructions"])
         self.assertIn("Never ask the person for their SimpleFIN key", result["instructions"])
