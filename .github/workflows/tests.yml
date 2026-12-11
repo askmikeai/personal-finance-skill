@@ -58,6 +58,8 @@ jobs:
       - run: npm run test:browser
       - name: Test the phone page in Chrome's engine and in Safari's
         run: npm run test:phone
+      - name: Test the Money Check screens in a stand-in Claude chat, in Chrome's engine and in Safari's
+        run: npm run test:screens
 
   phone-build:
     # The build the publishing workflow makes (.github/workflows/pages.yml), so a change that would stop a publish

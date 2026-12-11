@@ -80,7 +80,8 @@ def carry_saved(streams: list[dict], statuses: dict[str, dict]) -> None:
         statuses[s["key"]] = saved
 
 
-def build(conn, demo: bool = False, config_dir: Path | None = None) -> dict:
+def build(conn, demo: bool = False, config_dir: Path | None = None, today: date | None = None) -> dict:
+    """today: the day the money health is worked out for; the computer's date when not given."""
     accounts = [dict(r) for r in conn.execute("SELECT id, name, institution, type FROM accounts ORDER BY rowid")]
     txns = [dict(r) for r in conn.execute(
         "SELECT id, account_id, date, description, merchant, merchant_key, amount_cents, category, kind "
@@ -118,7 +119,7 @@ def build(conn, demo: bool = False, config_dir: Path | None = None) -> dict:
         def settings(name, default):
             return config.load_json(cfg / name, default, warnings=warnings)
 
-        today = date.today()
+        today = today or date.today()
         acct_rows = [dict(r) for r in conn.execute("SELECT id, name, institution, type FROM accounts")]
         accounts_by_id = {a["id"]: a for a in acct_rows}
         tracked_accounts = settings("accounts.json", {}).get("accounts", [])
@@ -180,7 +181,8 @@ def build(conn, demo: bool = False, config_dir: Path | None = None) -> dict:
         money_health["nicknames"] = nick
         money_health["first_name"] = first_name
         money_health["tracked_accounts"] = tracked_accounts
-        warnings += config.balance_warnings(balances, tracked_accounts, datetime.now())
+        # on the day asked about: a balance's age is counted from that day, at this time of day
+        warnings += config.balance_warnings(balances, tracked_accounts, datetime.combine(today, datetime.now().time()))
         warnings += config.remap_warnings(
             {ident: message for ident, message in balances.get("remap_warnings", {}).items() if ident in tracked_ids},
             tracked_accounts)

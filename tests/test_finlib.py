@@ -453,6 +453,19 @@ class CounselingPrep(unittest.TestCase):
                         "Business card: ask if it can go in. No rate published. Ask.", "support.apple.com"):
             self.assertIn(present, mixed)
 
+    def test_a_balance_transfer_states_a_share_of_limits_only_when_the_limits_are_known(self):
+        card = self.card("card", 361000, 29.99, due_date=None, minimum_cents=0, autopay_cents=0)
+
+        def said(limits_cents):
+            h = {"bills": {"events": [], "shortfalls": []}, "cards": [card], "waste": [],
+                 "debt": {"total_cents": 361000, "limits_cents": limits_cents, "monthly_interest_cents": 9000}}
+            acts = actions.build(h, {"card": {"type": "credit", "name": "Card"}}, {}, {"accounts": {}}, [], {}, date(2026, 12, 2))
+            return next(a for a in acts if a["id"].startswith("refi:transfer:"))["why"]
+        self.assertIn("with your cards at 72% of their limits, approval", said(500000))
+        unknown = said(0)                       # bank sync sends no limits: no share of them, and not "40000000%"
+        self.assertNotIn("of their limits", unknown)
+        self.assertIn("Applying is a hard credit check, and approval or a big enough limit isn't certain.", unknown)
+
     def test_chosen_plan_puts_the_call_with_the_urgent_things(self):
         card = self.card("card", 4000000, 25.0, due_date=None, minimum_cents=0, autopay_cents=0)
         h = {"bills": {"events": [], "shortfalls": []}, "cards": [card], "waste": [],

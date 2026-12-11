@@ -202,7 +202,9 @@ def card_table(cards: list[dict], txns: list[dict], today: date) -> list[dict]:
         auto = c.get("autopay_amount")
         if auto is not None and minimum and round(auto * 100) < minimum:
             flags.append(("critical", "Autopay is less than the minimum"))
-        if auto is None and balance > 0 and not c.get("past_due"):
+        # terms_unknown: the card's terms were never given (bank sync sends what is owed, not the due date, minimum or
+        # autopay), so a missing autopay is unknown, not absent
+        if auto is None and balance > 0 and not c.get("past_due") and not c.get("terms_unknown"):
             flags.append(("warning", "No autopay"))
         if limit and balance / limit >= 0.9 and not (limit and balance > limit):
             flags.append(("serious", "Nearly maxed out"))
@@ -223,6 +225,7 @@ def card_table(cards: list[dict], txns: list[dict], today: date) -> list[dict]:
             "minimum_payment_cleared_for": c.get("minimum_payment_cleared_for"),
             "autopay_cents": None if auto is None else round(auto * 100), "autopay_date": c.get("autopay_date"),
             "pay_from": c.get("pay_from"), "autopay_note": c.get("autopay_note"), "as_of": c.get("as_of"),
+            "terms_unknown": bool(c.get("terms_unknown")),
             "flags": [{"level": l, "text": t} for l, t in flags],
         })
         pay_cents = (round(auto * 100) if auto else 0) or minimum
@@ -564,7 +567,7 @@ def compute(txns: list[dict], streams: list[dict], accounts_list: list[dict], ca
         (t["merchant_key"] for t in txns if t["kind"] == "income" and t["merchant"] == pay["source"]), None))
     cards = card_table(cards_cfg, txns, today)
     for c in cards:
-        if c["balance_cents"] > 0 and c["apr"] is None:
+        if c["balance_cents"] > 0 and c["apr"] is None and not c["terms_unknown"]:
             if c["interest_observations"]:
                 warnings.append(f"{c['name']}: only {c['interest_observations']} recent interest statements observed; enter the APR for a payoff estimate.")
             else:

@@ -1,0 +1,248 @@
+/* Money Check's screens in a stand-in for Claude's chat, in real browser engines (finlib/screens_page.py).
+
+     node tests/connector_screens.test.cjs                       Chrome's engine, then Safari's
+     FINANCE_SCREENS_ENGINES=webkit node tests/connector_screens.test.cjs
+     FINANCE_SCREENSHOTS=FOLDER node tests/connector_screens.test.cjs   also saves what each step looks like
+
+   The stand-in does for the page what Claude does for a connector's page (MCP Apps): it puts the page in a sandboxed
+   frame, answers ui/initialize with the chat's theme and size, hands the page the answer, and sizes the frame to the
+   height the page asks for, up to the chat's limit. Everything shown is made up (tests/screens_fixture.py). */
+const assert = require("node:assert/strict");
+const { execFileSync } = require("node:child_process");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const playwright = require(process.env.FINANCE_PLAYWRIGHT_PATH || "playwright");
+
+const ENGINES = (process.env.FINANCE_SCREENS_ENGINES || "chromium,webkit").split(",").map((name) => name.trim()).filter(Boolean);
+const SHOTS = process.env.FINANCE_SCREENSHOTS || "";
+const PYTHON = process.env.FINANCE_TEST_PYTHON || (process.platform === "win32" ? "python" : "python3");
+const SAVED_ON_COMPUTER = "Choices are saved by the dashboard on your computer.";
+
+// What Claude does around the page, cut down to what these tests need.
+const CHAT = `<!doctype html><html><head><meta charset="utf-8"><style>
+  :root { --chat: #faf9f5; } :root.dark { --chat: #262624; }
+  body { margin: 0; font: 14px system-ui; background: var(--chat); }
+  #view { display: block; width: 100%; border: 0; height: 40px; }
+</style></head><body><p>Check my money</p><iframe id="view" sandbox="allow-scripts" title="Money Check"></iframe><script>
+  window.said = []; window.opened = []; window.sizes = []; window.modes = [];
+  const frame = document.getElementById("view");
+  let context = {}, answer = null, next = 900;
+  const post = (m) => frame.contentWindow.postMessage(m, "*");
+  function fit() {
+    const last = window.sizes[window.sizes.length - 1];
+    const dims = context.containerDimensions || {};
+    if (context.displayMode === "fullscreen") frame.style.height = (dims.height || 700) + "px";
+    else if (last) frame.style.height = Math.min(last.height, dims.maxHeight || Infinity) + "px";
+  }
+  window.addEventListener("message", (e) => {
+    if (e.source !== frame.contentWindow) return;
+    const m = e.data;
+    window.said.push(m);
+    if (!m || m.jsonrpc !== "2.0") return;
+    if (m.method === "ui/initialize") {
+      post({ jsonrpc: "2.0", id: m.id, result: { protocolVersion: "2026-01-26", hostInfo: { name: "stand-in", version: "1.0.0" },
+        hostCapabilities: { openLinks: {} }, hostContext: context } });
+    } else if (m.method === "ui/notifications/initialized") {
+      post({ jsonrpc: "2.0", method: "ui/notifications/tool-input", params: { arguments: {} } });
+      if (answer) post({ jsonrpc: "2.0", method: "ui/notifications/tool-result", params: answer });
+    } else if (m.method === "ui/notifications/size-changed") {
+      window.sizes.push(m.params);
+      fit();
+    } else if (m.method === "ui/open-link") {
+      window.opened.push(m.params.url);
+      post({ jsonrpc: "2.0", id: m.id, result: {} });
+    } else if (m.method === "ui/request-display-mode") {
+      window.modes.push(m.params.mode);
+      const width = context.containerDimensions.width;
+      const changed = m.params.mode === "fullscreen"
+        ? { displayMode: "fullscreen", containerDimensions: { width, height: 700 } }
+        : { displayMode: "inline", containerDimensions: { width, maxHeight: context.inlineMax } };
+      Object.assign(context, changed);
+      fit();
+      post({ jsonrpc: "2.0", id: m.id, result: { mode: m.params.mode } });
+      post({ jsonrpc: "2.0", method: "ui/notifications/host-context-changed", params: changed });
+    }
+  });
+  window.start = (page, given, ctx) => {
+    context = ctx; answer = given;
+    document.documentElement.classList.toggle("dark", ctx.theme === "dark");    // the chat around the page, in its theme
+    frame.srcdoc = page;
+  };
+  window.change = (changed) => {
+    Object.assign(context, changed);
+    document.documentElement.classList.toggle("dark", context.theme === "dark");
+    post({ jsonrpc: "2.0", method: "ui/notifications/host-context-changed", params: changed });
+  };
+  window.teardown = () => new Promise((resolve) => {
+    const id = next++;
+    const on = (e) => { if (e.data && e.data.id === id) { removeEventListener("message", on); resolve(e.data); } };
+    addEventListener("message", on);
+    post({ jsonrpc: "2.0", id, method: "ui/resource-teardown", params: {} });
+  });
+</script></body></html>`;
+
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), "money-screens-"));
+execFileSync(PYTHON, ["tests/screens_fixture.py", dir], { stdio: ["ignore", "ignore", "inherit"] });
+const PAGE = fs.readFileSync(path.join(dir, "page.html"), "utf8");
+const ANSWERS = JSON.parse(fs.readFileSync(path.join(dir, "answers.json"), "utf8"));
+
+async function open(browser, engine, viewport, answer, context, name) {
+  const page = await browser.newPage({ viewport, hasTouch: !!context.deviceCapabilities?.touch });
+  const asked = [];
+  page.on("request", (r) => { if (!r.url().startsWith("data:") && r.url() !== "about:srcdoc") asked.push(r.url()); });
+  const errors = [];
+  page.on("pageerror", (e) => errors.push(String(e)));
+  await page.setContent(CHAT);
+  await page.evaluate(([html, given, ctx]) => window.start(html, given, ctx), [PAGE, answer, context]);
+  const view = page.frameLocator("#view");
+  const shot = async (step) => {
+    if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `${engine}-${name}-${step}.png`), fullPage: true });
+  };
+  return { page, view, asked, errors, shot };
+}
+
+async function frameHeight(page) {
+  return page.evaluate(() => document.getElementById("view").getBoundingClientRect().height);
+}
+
+async function onAPhone(browser, engine) {
+  const inlineMax = 640;
+  const { page, view, asked, errors, shot } = await open(browser, engine, { width: 390, height: 844 }, ANSWERS.full, {
+    theme: "light", displayMode: "inline", availableDisplayModes: ["inline"], inlineMax, platform: "mobile",
+    containerDimensions: { width: 390, maxHeight: inlineMax }, deviceCapabilities: { touch: true, hover: false },
+    safeAreaInsets: { top: 0, right: 0, bottom: 0, left: 0 },
+  }, "phone");
+  await view.locator("#subtitle").filter({ hasText: "transactions" }).waitFor({ timeout: 20_000 });
+  await view.locator("#chat-parts:not([hidden]) button").first().waitFor();
+  await page.waitForTimeout(300);
+  assert.equal(await view.locator("h1").textContent(), "Money Check");
+  assert.ok(await frameHeight(page) <= inlineMax + 1, "the frame never asks for more than the chat shows");
+  await shot("today");
+
+  // the cards, one part of Today at a time
+  const parts = await view.locator("#chat-parts button").allTextContents();
+  assert.ok(parts.includes("Your cards") && parts.includes("Your bank accounts") && parts.includes("To do"), parts.join(" | "));
+  await view.locator("#chat-parts button", { hasText: "Your cards" }).click();
+  await view.locator("#wallet-card:not([data-chat-hidden]) .pcard").first().waitFor();
+  assert.equal(await view.locator("#accounts-card").isVisible(), false, "one part at a time");
+  const wallet = await view.locator("#wallet").textContent();
+  assert.match(wallet, /Not sent/, "a minimum the bank does not send is said to be not sent, never $0");
+  assert.doesNotMatch(wallet, /\$0\.00 due|autopay is on|Autopay on/i);
+  await page.waitForTimeout(200);
+  await shot("cards");
+  await view.locator("#chat-parts button", { hasText: "Your bank accounts" }).click();
+  await view.locator("#accounts-card .acct, #accounts-card details").first().waitFor();
+  await shot("banks");
+
+  // the bill calendar
+  await view.locator('#tabs [data-tab="calendar"]').click();
+  await view.locator("#chat-parts button").first().waitFor();
+  const calendarParts = await view.locator("#chat-parts button").allTextContents();
+  assert.ok(calendarParts.length >= 2, calendarParts.join(" | "));
+  assert.equal(calendarParts[calendarParts.length - 1], "Check first", "what to check before relying on it is a part");
+  await view.locator("#chat-parts button", { hasText: /20\d\d$/ }).click();      // the month, by its name
+  await view.locator("#calendar-section:not([data-chat-hidden])").waitFor();
+  await page.waitForTimeout(200);
+  assert.ok(await frameHeight(page) <= inlineMax + 1);
+  await shot("calendar");
+
+  // a save says where saving happens, and nothing is sent anywhere
+  await view.locator('#tabs [data-tab="subs"]').click();
+  const decide = view.locator("#subs-groups button:visible", { hasText: /^(Keep|Cancel)$/ });
+  for (const chip of await view.locator("#chat-parts button").all()) {
+    if (await decide.count()) break;
+    await chip.click();
+  }
+  await decide.first().click();
+  await view.locator("#chat-note:not([hidden])").waitFor();
+  assert.match(await view.locator("#chat-note").textContent(), new RegExp(SAVED_ON_COMPUTER.replace(/\./g, "\\.")));
+  await shot("save");
+
+  // Claude turns dark
+  await page.evaluate(() => window.change({ theme: "dark" }));
+  await view.locator('html[data-theme="dark"]').waitFor();
+  const surface = await view.locator("#subs-story").evaluate((el) => getComputedStyle(el).backgroundColor);
+  const [r, g, b] = surface.match(/\d+/g).map(Number);
+  assert.ok(r + g + b < 200, `a dark card in a dark chat, not ${surface}`);
+  await shot("dark");
+
+  // a link opens through the chat
+  const links = view.locator('a[href^="http"]');
+  assert.ok(await links.count(), "the made-up subscriptions have pages to cancel them on");
+  const url = await links.first().getAttribute("href");
+  await links.first().dispatchEvent("click");
+  await page.waitForFunction(() => window.opened.length > 0);
+  assert.deepEqual(await page.evaluate(() => window.opened), [url], "a link opens through the chat, and the page stays");
+  const ended = await page.evaluate(() => window.teardown());
+  assert.deepEqual(ended.result, {}, "the page answers the chat when it is closed");
+  const sizes = await page.evaluate(() => window.sizes);
+  assert.ok(sizes.length && sizes.every((s) => s.height > 0), "the page never asks to be 0 tall");
+  assert.deepEqual(asked, [], "the page asks no address of its own");
+  assert.deepEqual(errors, []);
+  await page.close();
+}
+
+async function onAComputer(browser, engine) {
+  const { page, view, asked, errors, shot } = await open(browser, engine, { width: 900, height: 900 }, ANSWERS.full, {
+    theme: "dark", displayMode: "inline", availableDisplayModes: ["inline", "fullscreen"], platform: "web",
+    containerDimensions: { width: 760 },
+  }, "computer");
+  await view.locator("#subtitle").filter({ hasText: "transactions" }).waitFor({ timeout: 20_000 });
+  await page.waitForTimeout(300);
+  assert.equal(await view.locator("#chat-parts").isHidden(), true, "with room for all of it, it is all shown");
+  assert.equal(await view.locator("#wallet-card").isVisible(), true);
+  assert.equal(await view.locator("#accounts-card").isVisible(), true);
+  await shot("today");
+  await view.locator('#tabs [data-tab="calendar"]').click();
+  await view.locator("#calendar-section").waitFor();
+  await page.waitForTimeout(200);
+  await shot("calendar");
+  const whole = view.locator("#chat-whole");
+  assert.equal(await whole.textContent(), "Full view");
+  await whole.click();
+  await page.waitForFunction(() => window.modes.includes("fullscreen"));
+  await view.locator("#chat-whole", { hasText: "Back to the chat" }).waitFor();
+  await view.locator("#chat-whole").click();
+  await page.waitForFunction(() => window.modes.length === 2);
+  assert.deepEqual(asked, []);
+  assert.deepEqual(errors, []);
+  await page.close();
+}
+
+async function withoutScreens(browser, engine) {
+  const cases = [
+    ["no_balances", "This answer came without screens."],
+    ["failed", "Money Check didn't finish this read"],
+    ["unreadable", "These screens could not be read."],
+  ];
+  for (const [name, words] of cases) {
+    const { page, view, asked, errors } = await open(browser, engine, { width: 390, height: 700 }, ANSWERS[name], {
+      theme: "light", displayMode: "inline", containerDimensions: { width: 390, maxHeight: 640 },
+    }, name);
+    await view.locator("#load-error:not([hidden])").waitFor({ timeout: 20_000 });
+    assert.match(await view.locator("#load-error").textContent(), new RegExp(words.replace(/[.]/g, "\\.")), name);
+    assert.deepEqual(asked, []);
+    assert.deepEqual(errors, []);
+    await page.close();
+  }
+}
+
+(async () => {
+  if (SHOTS) fs.mkdirSync(SHOTS, { recursive: true });
+  for (const engine of ENGINES) {
+    const browser = await playwright[engine].launch({ headless: true });
+    try {
+      await onAPhone(browser, engine);
+      await onAComputer(browser, engine);
+      await withoutScreens(browser, engine);
+      console.log(`${engine}: the screens draw in a chat, a part at a time on a phone, and ask nothing of the network`);
+    } finally {
+      await browser.close();
+    }
+  }
+  fs.rmSync(dir, { recursive: true, force: true });
+})().catch((e) => {
+  console.error(e);
+  process.exitCode = 1;
+});

@@ -69,6 +69,28 @@ Limits:
 - Dates are the server's, which may be a few hours ahead of yours.
 - It is information, not financial advice.
 
+## Screens in the chat
+
+Where Claude can show a connector's own screens, a money check also comes with the dashboard's screens, under Claude's answer. They are drawn from the same single read as the answer:
+
+- **Today:** available to spend until your next paycheck, everyday spending, your bank accounts with what comes out before payday, and your cards as card pictures with what each one owes.
+- **Calendar:** the next 7 days, the projected bank balance, and a month calendar of income and bills with each day's ending balance.
+- **Budget, Money health, Subscriptions and Spending,** as on the computer.
+
+On a phone there is little room, so the screens show one part at a time, with a button for each part. Where the chat offers it, **Full view** shows everything at once.
+
+What they don't do:
+
+- **Save anything.** Keep or cancel, budget limits and settings are saved by the dashboard on a computer. Tapping one in the chat says so.
+- **Load anything.** The page is one file, sent by the connector, and asks no address for anything. A link, such as a cancel page, opens only after the chat asks you.
+- **Show what the answer leaves out.** No account numbers, SimpleFIN ids or the bank's own lines. People paid through an app such as Zelle are not named unless you ask Claude to name them.
+
+Limits:
+
+- Banks don't send a card's due date or minimum, so the card pictures say "Not sent".
+- A very long read leaves out its oldest days, so the answer stays within what Claude takes, and the screens say from which day they start.
+- Where a chat can't show screens, the answer is the same text as before.
+
 ## Run your own copy
 
 The server is plain Python with no packages to install: `finlib/connector.py` and the parts of the program it loads. It needs a public `https` address, because Claude only connects to those.
@@ -108,6 +130,11 @@ If you run a copy for other people, you are holding their trust: their keys and 
   - two accounts with one name stay apart and keep their numbers, and what the answer says it leaves out is what it leaves out;
   - the setup page trades a token once, runs one small script of its own on each of its two pages, loads nothing from anywhere, and does not read a form sent from another website;
   - a built copy does a whole money check with only the files the build carried.
+- The screens (`tests/test_connector.py`, `tests/test_screens_page.py` and `tests/connector_screens.test.cjs`):
+  - the screens' data holds nothing the answer leaves out: no key, account number, SimpleFIN id or the bank's own lines, and no one paid through an app by name unless asked;
+  - an answer that would carry the key in its screens is not sent, and a read too long to carry leaves out its oldest whole days;
+  - the page is put together from the dashboard's own files, and a change to them that would leave it half made stops the build;
+  - in a stand-in for the Claude chat, in Chrome's and Safari's engines, at phone size with little room and at computer size: every tab draws, a part at a time on the phone, light and dark, a tap that would save says where to save it, a link opens through the chat, and the page asks the network for nothing.
 - `tests/test_connector_page.js`: the setup page's button sends a token once however often it is tapped, and the copy button puts the key on the clipboard and nowhere else.
 - Each of those protections was taken out of a scratch copy of the code, one at a time, 49 in all. A test failed every time.
 - An independent read of the code found no way for one person's key or bank data to reach another person. It did find faults, which this version fixes: a redirect to another SimpleFIN site was followed with the key; one request could set off many at SimpleFIN; a request the host stopped could leave bank data on its disk for longer; two accounts with one name were mixed up; and this guide promised more than the code did about people's names and single charges.
@@ -115,6 +142,7 @@ If you run a copy for other people, you are holding their trust: their keys and 
 
 Not checked yet:
 
-- Claude itself adding and calling it, on a free plan or a paid one, on the web or in the phone app. That includes whether an account's Add box offers a place for the key at all.
-- A real person's key and real banks.
-- Running on a web host. The build has only been loaded the way a host would load it, on a computer. Whether the host's own logs stay as bare as this guide asks has to be looked at on the host.
+- Claude on a free plan, and in the phone app. Claude on the web, on a paid plan, has added it and called it with a real key and real banks, run on a web host.
+- Whether every account's Add box offers a place for the key.
+- The screens in Claude itself: only in the stand-in chat above so far.
+- Whether the host's own logs stay as bare as this guide asks has to be looked at on the host.

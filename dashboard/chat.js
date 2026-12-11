@@ -1,0 +1,291 @@
+/* Money Check inside a Claude chat. finlib/screens_page.py puts this file in front of the dashboard's own charts.js
+   and app.js, and Claude shows that page under a Money Check answer. It talks to the chat the way MCP Apps say:
+   JSON-RPC messages with the window around it (window.parent), never with the network.
+
+   The dashboard asks its own server for /api/data and posts choices back to it. In a chat there is no such server.
+   So this file answers /api/data with the data that came with the answer (finlib/connector.py, _pack), and answers
+   every save with a note that choices are saved by the dashboard on the computer. It keeps nothing. */
+(function () {
+  "use strict";
+  const PROTOCOL = "2026-01-26";
+  const KEY = "askmikeai-money/screens";            // where in the answer's _meta the data rides
+  const SAVED_ON_COMPUTER = "Choices are saved by the dashboard on your computer. Here in the chat, these screens show your money and change nothing.";
+  const CANNOT = {
+    failed: "Money Check didn't finish this read, so there is nothing to draw. Its answer says why.",
+    none: "This answer came without screens. Its text has the same facts.",
+    old: "These screens need a newer phone or browser. The answer has the same facts.",
+    broken: "These screens could not be read. The answer has the same facts.",
+    stopped: "The check was stopped before it finished.",
+    alone: "This page shows a Money Check answer inside Claude. Opened by itself, it has nothing to show.",
+  };
+  const $ = id => document.getElementById(id);
+  const root = document.documentElement;
+
+  // ---------- talking to the chat
+  let next = 1, context = {};
+  const waiting = new Map();
+  const send = message => window.parent.postMessage(message, "*");
+  const tell = (method, params) => send({ jsonrpc: "2.0", method, params: params || {} });
+  function ask(method, params) {
+    const id = next++;
+    send({ jsonrpc: "2.0", id, method, params: params || {} });
+    return new Promise((resolve, reject) => waiting.set(id, { resolve, reject }));
+  }
+
+  // ---------- the data, which the dashboard asks for as /api/data
+  let deliver;
+  const arrived = new Promise(resolve => { deliver = resolve; });
+  async function unpack(packed) {
+    const bytes = Uint8Array.from(atob(packed.gzip), c => c.charCodeAt(0));
+    const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip"));
+    return JSON.parse(await new Response(stream).text());
+  }
+  async function received(result) {
+    const packed = result && result._meta && result._meta[KEY];
+    if (!result || result.isError) return deliver({ error: CANNOT.failed });
+    if (!packed || packed.v !== 1 || typeof packed.gzip !== "string") return deliver({ error: CANNOT.none });
+    if (typeof DecompressionStream !== "function") return deliver({ error: CANNOT.old });
+    try {
+      const data = await unpack(packed);
+      deliver(data && typeof data === "object" && Array.isArray(data.transactions) ? data : { error: CANNOT.broken });
+    } catch (e) {
+      deliver({ error: CANNOT.broken });
+    }
+  }
+  const reply = (body, status) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+  window.fetch = async function (url, options) {
+    const method = String((options && options.method) || "GET").toUpperCase();
+    if (method === "GET" && String(url) === "/api/data") {
+      const data = await arrived;
+      return reply(data, data.error ? 503 : 200);
+    }
+    note(SAVED_ON_COMPUTER);
+    return reply({ ok: false, error: SAVED_ON_COMPUTER }, 200);
+  };
+
+  // ---------- a save says where saving happens, next to what was tapped
+  let tapped = null;
+  document.addEventListener("pointerdown", e => { tapped = e.target; }, true);
+  document.addEventListener("keydown", e => { tapped = e.target; }, true);
+  function note(text) {
+    const page = document.querySelector(".viz-root") || document.body;   // where the dashboard's colors are set
+    let box = $("chat-note");
+    if (!box) {
+      box = document.createElement("p");
+      box.id = "chat-note";
+      box.className = "chat-note";
+      box.setAttribute("role", "status");
+      page.append(box);
+    }
+    box.textContent = text;
+    const near = tapped && tapped.isConnected ? tapped.getBoundingClientRect() : null;
+    box.style.top = Math.max(8, (near ? near.bottom + 8 : 8) - page.getBoundingClientRect().top) + "px";
+    box.hidden = false;
+    clearTimeout(note.timer);
+    note.timer = setTimeout(() => { box.hidden = true; }, 7000);
+  }
+
+  // ---------- links open through the chat: a page in a chat cannot open one itself
+  document.addEventListener("click", e => {
+    const link = e.target.closest && e.target.closest("a[href]");
+    if (!link) return;
+    const url = link.href;
+    if (!/^https?:/i.test(url) || new URL(url).href.split("#")[0] === location.href.split("#")[0]) return;
+    e.preventDefault();
+    ask("ui/open-link", { url }).catch(() => {});
+  }, true);
+
+  // ---------- how tall the page is, which the chat sizes its frame to
+  let lastSize = "";
+  function measure() {
+    const before = root.style.height;
+    root.style.height = "max-content";
+    const height = Math.ceil(root.getBoundingClientRect().height);
+    root.style.height = before;
+    const width = Math.ceil(window.innerWidth);
+    if (height > 0 && `${width}x${height}` !== lastSize) {
+      lastSize = `${width}x${height}`;
+      tell("ui/notifications/size-changed", { width, height });
+    }
+  }
+  let queued = false;
+  const soon = () => { if (!queued) { queued = true; requestAnimationFrame(() => { queued = false; measure(); }); } };
+
+  // ---------- a screen taller than the chat shows: one part of the tab at a time
+  // In the chat a screen is only so tall (containerDimensions.maxHeight), and on a phone a swipe up or down inside it
+  // scrolls the chat, not the screen. So when a tab is taller than that, a row of buttons under the tabs picks which
+  // part of it shows: the same cards as on the computer, one at a time.
+  const chosen = {};
+  let parts = [];
+  const currentTab = () => { const b = document.querySelector('#tabs [aria-selected="true"]'); return b ? b.dataset.tab : "today"; };
+  const shown = el => el && !el.hidden;
+  function titleOf(els) {
+    for (const el of els) {
+      const h = el.querySelector && el.querySelector("h2, h3");
+      const text = h && h.textContent.trim();
+      if (text) return text.length > 26 ? text.slice(0, 25) + "…" : text;
+    }
+    return "More";
+  }
+  function partsOf(tab) {
+    const out = [];
+    const add = (els, label) => { els = els.filter(shown); if (els.length) out.push({ els, label: label || titleOf(els) }); };
+    if (tab === "today") {
+      const top = ["greet", "greet-sub", "bank-alert"].map($).filter(el => shown(el) && el.textContent.trim());
+      const cards = [...document.querySelectorAll("#today-section > .card")].filter(shown);
+      cards.forEach((card, i) => add(i === 0 ? [...top, card] : [card]));
+      if (!cards.length && top.length) add(top, "Today");
+      add(["todo-title", "actions", "actions-foot", "actions-hidden"].map($), "To do");
+      return withLimits(out);
+    }
+    for (const sec of document.querySelectorAll(`main > [data-tab="${tab}"]`)) {
+      if (!shown(sec)) continue;
+      const cards = sec.classList.contains("card") ? []
+        : [...sec.querySelectorAll(".card")].filter(c => !c.parentElement.closest(".card") && sec.contains(c));
+      if (cards.length) cards.forEach(c => add([c])); else add([sec]);
+    }
+    return withLimits(out);
+  }
+  // what to check before relying on the forecast, which the dashboard puts above every tab, is a part of its own
+  function withLimits(out) {
+    const limits = $("financial-warnings");
+    if (shown(limits) && out.length) out.push({ els: [limits], label: "Check first" });
+    return out;
+  }
+  let laidWidth = 0;
+  function layout() {
+    const bar = $("chat-parts"), app = $("app");
+    if (!bar || !app) return;
+    laidWidth = window.innerWidth;
+    root.removeAttribute("data-capped");
+    root.removeAttribute("data-cut");
+    document.querySelectorAll("[data-chat-hidden]").forEach(el => el.removeAttribute("data-chat-hidden"));
+    bar.hidden = true;
+    const dims = context.containerDimensions || {};
+    const max = context.displayMode === "fullscreen" ? 0 : Number(dims.maxHeight) || 0;
+    const tab = currentTab();
+    parts = app.hidden ? [] : partsOf(tab);
+    if (!max || parts.length < 2) return soon();
+    root.style.height = "max-content";
+    const natural = root.getBoundingClientRect().height;
+    root.style.height = "";
+    if (natural <= max) return soon();
+    root.setAttribute("data-capped", "");
+    const pick = Math.min(chosen[tab] || 0, parts.length - 1);
+    bar.hidden = false;
+    bar.replaceChildren(...parts.map((part, i) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.textContent = part.label;
+      b.setAttribute("aria-pressed", String(i === pick));
+      b.addEventListener("click", () => { chosen[tab] = i; layout(); });
+      return b;
+    }));
+    parts.forEach((part, i) => { if (i !== pick) part.els.forEach(el => el.setAttribute("data-chat-hidden", "")); });
+    // what is left of the frame for the part, under the header and the buttons, with room for the line under it
+    const top = app.getBoundingClientRect().top + window.scrollY;
+    const room = Math.max(160, Math.floor(max - top - 44));
+    root.style.setProperty("--chat-room", room + "px");
+    if (app.scrollHeight > room + 2) root.setAttribute("data-cut", "");
+    soon();
+  }
+  let laying = false;
+  const relayout = () => { if (!laying) { laying = true; requestAnimationFrame(() => { laying = false; layout(); }); } };
+
+  // ---------- the chat's theme, size and display mode
+  function apply(changed) {
+    context = Object.assign({}, context, changed || {});
+    if (context.theme === "dark" || context.theme === "light") root.setAttribute("data-theme", context.theme);
+    const inset = context.safeAreaInsets;
+    for (const side of ["top", "right", "bottom", "left"]) root.style.setProperty("--inset-" + side, ((inset && Number(inset[side])) || 0) + "px");
+    root.setAttribute("data-mode", context.displayMode === "fullscreen" ? "fullscreen" : "inline");
+    const whole = $("chat-whole");
+    if (whole) {
+      const modes = context.availableDisplayModes || [];
+      whole.hidden = !modes.includes("fullscreen");
+      whole.textContent = context.displayMode === "fullscreen" ? "Back to the chat" : "Full view";
+    }
+    relayout();
+  }
+  function chrome() {
+    const tabs = $("tabs");
+    if (tabs && !$("chat-whole")) {
+      const whole = document.createElement("button");
+      whole.type = "button";
+      whole.id = "chat-whole";
+      whole.className = "btn chat-whole";
+      whole.hidden = true;
+      whole.addEventListener("click", () => {
+        const mode = context.displayMode === "fullscreen" ? "inline" : "fullscreen";
+        ask("ui/request-display-mode", { mode }).then(r => { if (r && r.mode) apply({ displayMode: r.mode }); }).catch(() => {});
+      });
+      tabs.after(whole);
+    }
+    const app = $("app");
+    if (app && !$("chat-parts")) {
+      const bar = document.createElement("nav");
+      bar.id = "chat-parts";
+      bar.className = "chat-parts";
+      bar.setAttribute("aria-label", "Parts of this tab");
+      bar.hidden = true;
+      app.before(bar);
+      const more = document.createElement("p");
+      more.className = "chat-more muted small";
+      more.textContent = "There is more on the computer's dashboard, or ask Claude about it.";
+      app.after(more);
+      // a tab or part that comes or goes changes what fits
+      new MutationObserver(relayout).observe(app, { attributes: true, attributeFilter: ["hidden"], subtree: true });
+    }
+  }
+
+  // ---------- the conversation with the chat
+  window.addEventListener("message", event => {
+    if (event.source !== window.parent || event.source === window) return;
+    const m = event.data;
+    if (!m || typeof m !== "object" || m.jsonrpc !== "2.0") return;
+    if (!("method" in m)) {                              // an answer to something this page asked
+      const w = waiting.get(m.id);
+      if (!w) return;
+      waiting.delete(m.id);
+      return m.error ? w.reject(m.error) : w.resolve(m.result);
+    }
+    const p = m.params || {};
+    switch (m.method) {
+      case "ui/notifications/tool-input": {
+        const sub = $("subtitle");
+        if (sub && sub.textContent === "Loading…") sub.textContent = "Reading your banks through SimpleFIN…";
+        break;
+      }
+      case "ui/notifications/tool-result": received(p); break;
+      case "ui/notifications/tool-cancelled": deliver({ error: CANNOT.stopped }); break;
+      case "ui/notifications/host-context-changed": apply(p); break;
+      case "ui/resource-teardown":
+      case "ping": break;
+      default:
+        if ("id" in m) send({ jsonrpc: "2.0", id: m.id, error: { code: -32601, message: "Method not found" } });
+        return;
+    }
+    if ("id" in m) send({ jsonrpc: "2.0", id: m.id, result: {} });
+  });
+
+  function start() {
+    chrome();
+    new ResizeObserver(soon).observe(root);
+    window.addEventListener("resize", () => { if (window.innerWidth !== laidWidth) relayout(); else soon(); });
+    if (window.parent === window) return deliver({ error: CANNOT.alone });
+    ask("ui/initialize", {
+      protocolVersion: PROTOCOL,
+      appInfo: { name: "money-check-screens", title: "Money Check", version: "1.0.0" },
+      appCapabilities: { availableDisplayModes: ["inline", "fullscreen"] },
+    }).then(result => {
+      apply((result && result.hostContext) || {});
+      tell("ui/notifications/initialized");
+    }).catch(() => deliver({ error: CANNOT.none }));
+  }
+  // the page's parts are there once the document is read; app.js runs after this file and draws into them
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", start); else start();
+  arrived.then(() => setTimeout(relayout, 0));
+  // app.js asks here before it would open Settings, which saves to the computer
+  const onComputer = what => note(`${what} on the dashboard on your computer. In the chat, these screens show your money and change nothing.`);
+  window.MoneyCheckChat = { relayout, onComputer };
+})();

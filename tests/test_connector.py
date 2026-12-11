@@ -3,6 +3,7 @@
 Every account, payee and amount comes from the demo (tests/phone_bank.py). The login and token are made up."""
 import base64
 import contextlib
+import gzip
 import hashlib
 import io
 import json
@@ -163,7 +164,7 @@ class Handshake(Case):
         self.assertEqual((status, head["Content-Type"], head["Cache-Control"]), (200, "application/json", "no-store"))
         result = out["result"]
         self.assertEqual(result["protocolVersion"], "2025-06-18", "a version this server speaks is answered with itself")
-        self.assertEqual(result["capabilities"], {"tools": {"listChanged": False}})
+        self.assertEqual(result["capabilities"], {"tools": {"listChanged": False}, "resources": {}})
         self.assertEqual(result["serverInfo"]["name"], "money-check")
         self.assertIn("read-only", result["instructions"])
         self.assertIn("Never ask the person for their SimpleFIN key", result["instructions"])
@@ -192,7 +193,8 @@ class Handshake(Case):
     def test_the_rest_of_the_protocol(self):
         self.assertEqual(self.rpc({"jsonrpc": "2.0", "id": "a", "method": "ping"})[2], {"jsonrpc": "2.0", "id": "a", "result": {}})
         self.assertEqual(self.rpc({"jsonrpc": "2.0", "id": 1, "method": "prompts/list"})[2]["result"], {"prompts": []})
-        self.assertEqual(self.rpc({"jsonrpc": "2.0", "id": 1, "method": "resources/list"})[2]["result"], {"resources": []})
+        self.assertEqual([r["uri"] for r in self.rpc({"jsonrpc": "2.0", "id": 1, "method": "resources/list"})[2]["result"]["resources"]],
+                         [connector.SCREENS_URI], "one resource: the page the screens are drawn on (see Screens)")
         self.assertEqual(self.rpc({"jsonrpc": "2.0", "id": 1, "method": "resources/templates/list"})[2]["result"], {"resourceTemplates": []})
         self.assertEqual(self.rpc({"jsonrpc": "2.0", "id": 1, "method": "sampling/createMessage"})[2]["error"]["code"], -32601)
         for name in ("send_money", None, 5, ["list_my_accounts"], {"name": "list_my_accounts"}):
@@ -455,6 +457,115 @@ class TheKey(Case):
         self.assertTrue(ids)
         for secret in (*SECRETS, *KEY_WRITTEN, *DIGITS, *ids, "ACT-", "sf-1", "conn_id", "Traceback", "finances.db", str(self.tmp)):
             self.assertNotIn(secret, said, secret)
+
+
+def unpacked(result: dict) -> dict:
+    """The screens' data in a check_my_money answer, the way the chat's page reads it (dashboard/chat.js)."""
+    packed = result["_meta"][connector.SCREENS_KEY]
+    assert packed["v"] == 1
+    return json.loads(gzip.decompress(base64.b64decode(packed["gzip"])).decode("utf-8"))
+
+
+class Screens(Case):
+    """The dashboard's screens, which Claude shows under an answer where it can (MCP Apps)."""
+
+    def answer(self, args=None, **more):
+        status, _head, out = self.rpc({"jsonrpc": "2.0", "id": 7, "method": "tools/call",
+                                       "params": {"name": "check_my_money", "arguments": args or {}}}, **more)
+        self.assertEqual(status, 200)
+        return out["result"]
+
+    def test_the_tool_names_its_screens_and_claude_can_read_them(self):
+        _s, _h, out = self.rpc({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}, key="")
+        tools = {tool["name"]: tool for tool in out["result"]["tools"]}
+        self.assertEqual(tools["check_my_money"]["_meta"]["ui"]["resourceUri"], connector.SCREENS_URI)
+        self.assertNotIn("_meta", tools["list_my_accounts"])
+        _s, _h, out = self.rpc({"jsonrpc": "2.0", "id": 2, "method": "resources/list"}, key="")
+        self.assertEqual([(r["uri"], r["mimeType"]) for r in out["result"]["resources"]],
+                         [(connector.SCREENS_URI, "text/html;profile=mcp-app")])
+        _s, _h, out = self.rpc({"jsonrpc": "2.0", "id": 3, "method": "resources/read",
+                                "params": {"uri": connector.SCREENS_URI}}, key="")
+        [page] = out["result"]["contents"]
+        self.assertEqual((page["uri"], page["mimeType"]), (connector.SCREENS_URI, "text/html;profile=mcp-app"))
+        self.assertTrue(page["text"].startswith("<!DOCTYPE html>") or page["text"].lower().startswith("<!doctype html>"))
+        self.assertEqual(page["_meta"]["ui"]["csp"], {"connectDomains": [], "resourceDomains": []},
+                         "the page asks no address of its own")
+        _s, _h, out = self.rpc({"jsonrpc": "2.0", "id": 4, "method": "resources/read", "params": {"uri": "ui://other"}}, key="")
+        self.assertEqual(out["error"]["code"], -32002)
+
+    def test_an_answer_carries_the_dashboards_own_data_for_its_screens(self):
+        result = self.answer()
+        self.assertFalse(result["isError"])
+        self.assertEqual([part["type"] for part in result["content"]], ["text"], "Claude's text is unchanged")
+        data = unpacked(result)
+        for key in ("accounts", "transactions", "recurring", "health", "range", "screens"):
+            self.assertIn(key, data)
+        self.assertEqual(data["screens"]["made"], phone_bank.TODAY.isoformat())
+        self.assertTrue(data["transactions"])
+        self.assertTrue(all(t["description"] == "" for t in data["transactions"]), "never a line the way the bank wrote it")
+        self.assertEqual((data["imports"], data["last_import"], data["health"]["first_name"]), ([], None, ""))
+        cards = {c["name"]: c for c in data["health"]["cards"]}
+        self.assertTrue(cards)
+        for card in cards.values():
+            self.assertTrue(card["terms_unknown"], "a card's terms are not sent by banks, so they are unknown")
+            self.assertNotIn(("warning", "No autopay"), [tuple(f) for f in card.get("flags", [])])
+        self.assertLess(len(json.dumps(result)), 140_000, "an answer fits in what Claude takes")
+
+    def test_the_screens_hold_nothing_the_text_leaves_out(self):
+        for args in ({}, {"people": True}):
+            data = json.dumps(unpacked(self.answer(args)))
+            ids = [a["id"] for a in phone_bank.payload()["accounts"]]
+            # sf-1 and the like are this program's own names for the accounts, which the screens join things up by
+            for secret in (*SECRETS, *KEY_WRITTEN, *DIGITS, *ids, "ACT-", "conn_id", "Traceback", "finances.db", str(self.tmp)):
+                self.assertNotIn(secret, data, secret)
+
+    def test_people_paid_through_an_app_are_not_named_unless_asked(self):
+        data = json.dumps(unpacked(self.answer()))
+        self.assertNotIn("Jordan", data)
+        self.assertNotIn("jordan", data, "nor in the keys the screens group payees by")
+        self.assertIn("Zelle to a person", data)
+        named = json.dumps(unpacked(self.answer({"people": True})))
+        self.assertIn("Zelle to Jordan Lee", named)
+
+    def test_no_balances_means_no_screens(self):
+        result = self.answer({"balances": False})
+        self.assertFalse(result["isError"])
+        self.assertNotIn("_meta", result, "the screens are made of balances")
+
+    def test_a_failed_check_carries_no_screens(self):
+        def broken(*_args, **_more):
+            raise SimpleFinError(simplefin._http_message(403))
+        result = self.answer(fetcher=broken)
+        self.assertTrue(result["isError"])
+        self.assertNotIn("_meta", result)
+
+    def test_too_much_to_carry_leaves_out_the_oldest_days_and_says_from_when(self):
+        data = unpacked(self.answer())
+        days = sorted({t["date"] for t in data["transactions"]})
+        whole = len(connector._pack(data)["gzip"])
+        bare = len(connector._pack(dict(data, transactions=[]))["gzip"])
+        room = (whole + bare) // 2                    # room for some of the days, not all
+        packed = connector._pack(data, room=room)
+        self.assertLessEqual(len(packed["gzip"]), room)
+        cut = json.loads(gzip.decompress(base64.b64decode(packed["gzip"])))
+        since = cut["screens"]["since"]
+        self.assertGreater(since, days[0])
+        self.assertEqual(cut["range"]["from"], since)
+        self.assertTrue(cut["transactions"] and all(t["date"] >= since for t in cut["transactions"]))
+        self.assertEqual(cut["screens"]["left_out"], len(data["transactions"]) - len(cut["transactions"]))
+        self.assertEqual({t["date"] for t in cut["transactions"]}, {d for d in days if d >= since}, "whole days only")
+        self.assertIsNone(connector._pack(data, room=10), "nothing at all rather than a broken page")
+
+    def test_screens_that_would_hold_the_key_are_not_sent(self):
+        data = unpacked(self.answer())
+        data["accounts"][0]["name"] = "Checking " + phone_bank.PASSWORD
+        with self.assertRaises(RuntimeError):
+            connector._pack(data, connector._secrets(phone_bank.KEY))
+        with mock.patch.object(connector, "_screens", lambda *a, **k: data):
+            result = self.answer()
+        self.assertTrue(result["isError"])
+        self.assertNotIn("_meta", result)
+        self.assertNotIn(phone_bank.PASSWORD, json.dumps(result))
 
 
 class Setup(Case):
@@ -1087,7 +1198,8 @@ class Build(unittest.TestCase):
         self.assertEqual(made, {"address": "https://money.example/mcp", "runs": "Example Class",
                                 "repo": "https://github.com/example/money", "commit": "abc123"})
         self.assertEqual(json.loads((out / "build.json").read_text(encoding="utf-8")), made)
-        self.assertEqual(sorted(p.name for p in out.iterdir()), ["api", "build.json", "finlib", "public", "vercel.json"])
+        self.assertEqual(sorted(p.name for p in out.iterdir()), ["api", "build.json", "dashboard", "finlib", "public", "vercel.json"])
+        self.assertEqual(sorted(p.name for p in (out / "dashboard").iterdir()), sorted(self.build.PAGE_FILES))
         needed = self.build.needed()
         self.assertEqual(sorted(p.name for p in (out / "finlib").iterdir()), sorted(["__init__.py", *(f"{name}.py" for name in needed)]))
         for name in ("connector", "simplefin", "look", "ai_summary", "credentials"):
@@ -1169,9 +1281,12 @@ class Build(unittest.TestCase):
             "page = ask('GET', '/')[1]\n"
             "call = {'jsonrpc': '2.0', 'id': 2, 'method': 'tools/call', 'params': {'name': 'check_my_money', 'arguments': {}}}\n"
             "check = json.loads(ask('POST', '/mcp', json.dumps(call).encode(), HTTP_AUTHORIZATION=sys.argv[2])[1])['result']\n"
+            "read = {'jsonrpc': '2.0', 'id': 3, 'method': 'resources/read', 'params': {'uri': connector.SCREENS_URI}}\n"
+            "screens = json.loads(ask('POST', '/mcp', json.dumps(read).encode())[1])['result']['contents'][0]['text']\n"
             "print(json.dumps({'status': status, 'tools': len(json.loads(text)['result']['tools']),\n"
             "                  'runs': 'run by Example Class.' in page, 'version': '(version abc123)' in page,\n"
             "                  'wrong': check['isError'], 'check': check['content'][0]['text'][:400], 'left': len(answers),\n"
+            "                  'drawn': connector.SCREENS_KEY in check.get('_meta', {}), 'page': len(screens),\n"
             "                  'loaded': sorted(n for n, m in sys.modules.items() if n.startswith('finlib.')),\n"
             "                  'from': sys.modules['finlib.connector'].__file__}))\n")
         done = subprocess.run([sys.executable, "-I", "-c", script, str(self.tmp / "answers.json"), KEY], cwd=out,
@@ -1183,6 +1298,8 @@ class Build(unittest.TestCase):
         self.assertFalse(said["wrong"], said["check"])
         self.assertIn("It covers 8 accounts:", said["check"], "the whole check ran with only the files the build carried")
         self.assertEqual(said["left"], 0)
+        self.assertTrue(said["drawn"], "the screens' data was worked out with only the files the build carried")
+        self.assertGreater(said["page"], 100_000, "and the page for them was put together from the copied page files")
         carried = {f"finlib.{path.stem}" for path in (out / "finlib").glob("*.py")}
         self.assertLessEqual(set(said["loaded"]), carried)
 
