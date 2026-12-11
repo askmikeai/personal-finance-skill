@@ -2,13 +2,22 @@
 
 Every account, payee and amount comes from the demo (tests/phone_bank.py). The login and token are made up."""
 import base64
+import contextlib
+import hashlib
 import io
 import json
+import os
+import re
 import shutil
 import sys
 import tempfile
+import threading
+import time
 import unittest
+import urllib.error
 import urllib.parse
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
 
@@ -24,6 +33,36 @@ SECRETS = (phone_bank.PASSWORD, phone_bank.USER, phone_bank.KEY, phone_bank.TOKE
            KEY, KEY.split()[1], "in-memory")
 DIGITS = ("1234", "2345", "4821", "7710", "5678")     # the made-up accounts' last digits
 ASKS = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream"}
+REAL_OPENER = connector._opener              # kept, because every test starts with the network taken away
+# Every way the made-up key could be written into a file or an answer.
+KEY_WRITTEN = (phone_bank.PASSWORD, phone_bank.USER, KEY.split()[1], KEY.split()[1].rstrip("="),
+               urllib.parse.quote(phone_bank.PASSWORD, safe=""), base64.b64encode(phone_bank.KEY.encode()).decode())
+TWINS = {"Capital One Card 4821": "Capital One Card", "Capital One Card 7710": "Capital One Card"}    # two with one name
+
+
+class Wire:
+    """Stands where the network is, under the connector's own sender (connector._send): it answers what the made-up
+    SimpleFIN would, and notes every request it was handed.
+
+    status: answer every request with this HTTP status. takes: seconds each request moves the test's clock on."""
+
+    def __init__(self, seen: list, clock: list | None = None, takes: float = 0, **shape):
+        self.seen, self.clock, self.takes, self.shape = seen, clock, takes, shape
+        self.used: set = set()
+        self.status, self.location = None, ""
+
+    def open(self, req, timeout=None):
+        self.seen.append({"method": req.get_method(), "url": req.full_url, "key": req.get_header("Authorization"),
+                          "agent": req.get_header("User-agent"), "timeout": timeout})
+        if self.clock is not None:
+            self.clock[0] += self.takes
+        if self.status:
+            raise urllib.error.HTTPError(req.full_url, self.status, "made up", {"Location": self.location}, None)
+        got = phone_bank.answer(req.get_method(), req.full_url, req.get_header("Authorization") or "", phone_bank.TODAY,
+                                used=self.used, **self.shape)
+        if got["status"] != 200:
+            raise urllib.error.HTTPError(req.full_url, got["status"], "made up", {}, None)
+        return io.BytesIO(got["text"].encode("utf-8"))
 
 
 class Case(unittest.TestCase):
@@ -37,6 +76,49 @@ class Case(unittest.TestCase):
         self.claims: list = []
         self.fetcher = self.bank()
         self.said: list[str] = []            # every answer the server gave, to search for what must never be in one
+        self.wired: list = []                # every request that reached the connector's own sender (see wire)
+        self.clock = [5000.0]                # the connector's clock, when a test takes hold of it (see held)
+        for name, value in (("GATE", connector._Gate()),        # nothing counted yet
+                            ("_opener", self.no_network)):
+            patch = mock.patch.object(connector, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def no_network(self):
+        raise AssertionError("a test reached for the network")
+
+    def wire(self, **more) -> Wire:
+        """Put the made-up SimpleFIN where the network is. Calls then need fetcher=None, or claimer=None, to use it."""
+        wire = Wire(self.wired, **more)
+        patch = mock.patch.object(connector, "_opener", lambda: wire)
+        patch.start()
+        self.addCleanup(patch.stop)
+        return wire
+
+    def held(self, asks: int = connector.ASKS_A_MINUTE, refusals: int = connector.REFUSALS_A_MINUTE) -> None:
+        """Take hold of the connector's clock (self.clock) and give it a brake with these limits."""
+        for name, value in (("_now", lambda: self.clock[0]), ("GATE", connector._Gate(asks, refusals))):
+            patch = mock.patch.object(connector, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def with_charges(self, charges, **shape):
+        """The made-up bank with more charges on its checking account: [(days ago, dollars, the bank's words)]."""
+        from datetime import datetime, timedelta, timezone
+        answer = phone_bank.fetcher(**shape)
+
+        def fetch(access, start=None, end=None, balances_only=False):
+            self.asked.append((access, start, end, balances_only))
+            sent = answer(access, start, end, balances_only)
+            if not balances_only:
+                for n, (ago, dollars, words) in enumerate(charges):
+                    day = phone_bank.TODAY - timedelta(days=ago)
+                    if (start is None or day >= start) and (end is None or day < end):
+                        when = int(datetime(day.year, day.month, day.day, 12, tzinfo=timezone.utc).timestamp())
+                        sent["accounts"][0]["transactions"].append(
+                            {"id": f"more-{n}", "posted": when, "amount": f"{dollars:.2f}", "description": words})
+            return sent
+        return fetch
 
     def bank(self, **shape):
         """The made-up bank, which turns away any key but its own, noting what it is asked."""
@@ -112,7 +194,9 @@ class Handshake(Case):
         self.assertEqual(self.rpc({"jsonrpc": "2.0", "id": 1, "method": "resources/list"})[2]["result"], {"resources": []})
         self.assertEqual(self.rpc({"jsonrpc": "2.0", "id": 1, "method": "resources/templates/list"})[2]["result"], {"resourceTemplates": []})
         self.assertEqual(self.rpc({"jsonrpc": "2.0", "id": 1, "method": "sampling/createMessage"})[2]["error"]["code"], -32601)
-        self.assertEqual(self.rpc({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "send_money"}})[2]["error"]["code"], -32602)
+        for name in ("send_money", None, 5, ["list_my_accounts"], {"name": "list_my_accounts"}):
+            status, _head, out = self.rpc({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name}})
+            self.assertEqual((status, out["error"]["code"]), (200, -32602), name)
         self.assertEqual(self.rpc({"id": 1, "method": "ping"})[2]["error"]["code"], -32600)
         self.assertEqual(self.rpc({"jsonrpc": "2.0", "id": 4, "result": {}}), (202, {"Cache-Control": "no-store"}, None),
                          "a reply to something this server never asked is let pass")
@@ -283,31 +367,73 @@ class TheKey(Case):
         seen = []
 
         def looking(access, start=None, end=None, balances_only=False):
-            # While SimpleFIN is being asked, the working folder exists. Nothing in it holds the login.
+            # While SimpleFIN is being asked, the working folder exists. Nothing in it holds the key, however written.
             for path in self.tmp.rglob("*"):
                 if path.is_file():
                     seen.append(path.name)
-                    self.assertNotIn(phone_bank.PASSWORD.encode(), path.read_bytes(), path.name)
+                    held = path.read_bytes()
+                    for written in KEY_WRITTEN:
+                        self.assertNotIn(written.encode(), held, path.name)
             return self.fetcher(access, start, end, balances_only)
 
-        with mock.patch.object(simplefin, "save_access", wraps=simplefin.save_access) as saved:
-            text, wrong = self.call("check_my_money", fetcher=looking)
-        self.assertFalse(wrong, text)
-        self.assertEqual({call.args[1] for call in saved.call_args_list}, {connector.STAND_IN}, "only the stand-in is ever saved")
+        for tool in ("check_my_money", "list_my_accounts"):
+            with mock.patch.object(simplefin, "save_access", wraps=simplefin.save_access) as saved:
+                text, wrong = self.call(tool, fetcher=looking)
+            self.assertFalse(wrong, text)
+            self.assertEqual({call.args[1] for call in saved.call_args_list}, {connector.STAND_IN}, "only the stand-in is ever saved")
+            self.assertEqual(self.folders(), [], "the working folder is removed before the answer goes out")
         self.assertIn(simplefin.ACCESS_FILE, seen, "the folder was looked into while it held the stand-in")
-        self.assertEqual(self.folders(), [], "the working folder is removed before the answer goes out")
+        self.assertIn(connector.DATABASE, seen, "and while it held what the bank sent")
 
-    def test_a_folder_left_by_a_request_that_died_is_cleared_by_the_next(self):
-        import os
-        import time
+    def test_the_same_holds_with_the_connectors_own_sender(self):
+        wire = self.wire()
+        real = wire.open
+
+        def looking(req, timeout=None):
+            for path in self.tmp.rglob("*"):
+                if path.is_file():
+                    held = path.read_bytes()
+                    for written in KEY_WRITTEN:
+                        self.assertNotIn(written.encode(), held, path.name)
+            return real(req, timeout)
+        wire.open = looking
+        text, wrong = self.call("check_my_money", fetcher=None)
+        self.assertFalse(wrong, text)
+        self.assertEqual(len(self.wired), 3)
+        self.assertEqual(self.folders(), [])
+
+    def test_nothing_is_printed_or_logged(self):
+        self.wire()
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), self.assertNoLogs(level="DEBUG"):
+            self.call("check_my_money", fetcher=None)
+            self.call("list_my_accounts", fetcher=None)
+            self.call("list_my_accounts", key="Basic nonsense")
+            self.call("list_my_accounts", key="Basic " + base64.b64encode(b"nobody:nothing-real-1").decode(), fetcher=None)
+            self.send("POST", "/key", {"Host": "money.example"}, b"token=" + phone_bank.TOKEN.encode(), claimer=None)
+            self.send("POST", "/key", {"Host": "money.example"}, b"token=" + phone_bank.TOKEN.encode(), claimer=None)
+            self.send("GET", "/")
+            self.send("POST", "/mcp", ASKS, b"{not json")
+        self.assertEqual((out.getvalue(), err.getvalue()), ("", ""))
+
+    def test_a_folder_left_by_a_request_that_died_is_cleared_by_whatever_comes_next(self):
         old, new = self.tmp / "money-check-old", self.tmp / "money-check-new"
-        for folder in (old, new):
-            (folder / "data").mkdir(parents=True)
-            (folder / "data" / "finances.db").write_text("left behind", encoding="utf-8")
         long_ago = time.time() - connector.STALE - 60
-        os.utime(old, (long_ago, long_ago))
-        self.call("list_my_accounts")
-        self.assertEqual(self.folders(), ["money-check-new"], "one still being worked in is left alone")
+
+        def left_behind():
+            for folder in (old, new):
+                (folder / "data").mkdir(parents=True, exist_ok=True)
+                (folder / "data" / "finances.db").write_text("left behind", encoding="utf-8")
+            os.utime(old, (long_ago, long_ago))
+
+        for what, ask in (("the setup page", lambda: self.send("GET", "/")),
+                          ("a page that is not there", lambda: self.send("GET", "/nothing")),
+                          ("Claude connecting, with no key", lambda: self.rpc({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}, key="")),
+                          ("a request that is turned away", lambda: self.send("POST", "/mcp", ASKS, b"{not json")),
+                          ("a tool call", lambda: self.call("list_my_accounts"))):
+            left_behind()
+            ask()
+            self.assertEqual(self.folders(), ["money-check-new"], what + ": the old one is gone, one still in use is left alone")
 
     def test_no_answer_ever_holds_the_key_a_number_or_an_id(self):
         self.rpc({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}})
@@ -325,7 +451,7 @@ class TheKey(Case):
         said = "\n".join(self.said)
         ids = [a["id"] for a in phone_bank.payload()["accounts"]]
         self.assertTrue(ids)
-        for secret in (*SECRETS, *DIGITS, *ids, "ACT-", "sf-1", "conn_id", "Traceback", "finances.db", str(self.tmp)):
+        for secret in (*SECRETS, *KEY_WRITTEN, *DIGITS, *ids, "ACT-", "sf-1", "conn_id", "Traceback", "finances.db", str(self.tmp)):
             self.assertNotIn(secret, said, secret)
 
 
@@ -338,15 +464,15 @@ class Setup(Case):
         status, head, out = self.send(method, path, {"Host": "money.example"}, body, **more)
         return status, head, out.decode("utf-8")
 
-    def test_the_page_says_who_runs_it_and_runs_no_script(self):
+    def test_the_page_says_who_runs_it_and_runs_one_script_of_its_own(self):
         status, head, html = self.page()
         self.assertEqual((status, head["Content-Type"], head["Cache-Control"]), (200, "text/html; charset=utf-8", "no-store"))
         policy = head["Content-Security-Policy"]
         self.assertTrue(policy.startswith("default-src 'none'; style-src 'sha256-"))
         self.assertIn("form-action 'self'", policy)
         self.assertIn("frame-ancestors 'none'", policy)
-        self.assertNotIn("script-src", policy)
-        self.assertNotIn("<script", html)
+        self.assertEqual(html.count("<script"), 1, "the one that sends the form once; see the test of the policy")
+        self.assertNotIn("<script ", html, "and it is in the page, not loaded from anywhere")
         self.assertEqual((head["Referrer-Policy"], head["X-Frame-Options"]), ("no-referrer", "DENY"))
         self.assertIn("This connector is run by Example &lt;b&gt;Class&lt;/b&gt;.", html, "a name is shown as plain words")
         self.assertIn("pass through it each time Claude checks your money", html)
@@ -374,6 +500,72 @@ class Setup(Case):
         self.assertEqual(head["Cache-Control"], "no-store")
         self.assertEqual(self.folders(), [], "nothing is written anywhere")
         self.assertEqual(self.asked, [], "and the accounts are not read")
+
+    def test_the_policy_allows_exactly_the_style_and_script_the_page_holds(self):
+        def allowed(policy: str, what: str) -> list[str]:
+            return re.findall(r"'(sha256-[A-Za-z0-9+/=]+)'", next((part for part in policy.split("; ") if part.startswith(what)), ""))
+
+        def fingerprint(text: str) -> str:
+            return "sha256-" + base64.b64encode(hashlib.sha256(text.encode("utf-8")).digest()).decode("ascii")
+
+        pages = [self.page(), self.page("POST", "/key", b"token=" + phone_bank.TOKEN.encode()), self.page("GET", "/nothing")]
+        self.assertIn('id="key"', pages[1][2])
+        for _status, head, html in pages:
+            policy = head["Content-Security-Policy"]
+            styles, scripts = re.findall(r"(?s)<style>(.*?)</style>", html), re.findall(r"(?s)<script>(.*?)</script>", html)
+            self.assertEqual(len(styles), 1)
+            self.assertEqual(allowed(policy, "style-src"), [fingerprint(styles[0])], "the style the page holds is the one allowed")
+            self.assertEqual(allowed(policy, "script-src"), [fingerprint(script) for script in scripts])
+            self.assertNotRegex(html, r"(?i)<script[^>]+src=|<link|<img|<iframe|\son[a-z]+=|javascript:", "nothing else could run or load")
+            self.assertNotIn("unsafe", policy)
+        # The page with the token box holds the script that sends the form once; the page with the key, the one that
+        # copies it; a page with neither holds none, and its policy allows none.
+        scripts = [re.findall(r"(?s)<script>(.*?)</script>", html) for _status, _head, html in pages]
+        self.assertEqual(scripts, [[connector._ONCE], [connector._COPY], []])
+        self.assertNotIn("script-src", pages[2][1]["Content-Security-Policy"])
+        for script in (connector._ONCE, connector._COPY):
+            self.assertNotRegex(script, r"fetch|XMLHttpRequest|sendBeacon|WebSocket|import|eval|location|cookie|Storage",
+                                "a script on these pages sends nothing anywhere and keeps nothing")
+
+    def test_a_token_is_traded_with_one_request_to_the_bridge(self):
+        self.wire()
+        status, _head, html = self.page("POST", "/key", b"token=" + phone_bank.TOKEN.encode(), claimer=None)
+        self.assertEqual(status, 200)
+        self.assertIn(f'value="{KEY}"', html)
+        self.assertEqual(self.wired, [{"method": "POST", "url": phone_bank.CLAIM, "key": None, "agent": simplefin.USER_AGENT,
+                                       "timeout": connector.WAIT}], "one request, to the bridge, with no key in it")
+        # The same token again: SimpleFIN turns it away, the page says why, and that is counted.
+        status, _head, html = self.page("POST", "/key", b"token=" + phone_bank.TOKEN.encode(), claimer=None)
+        self.assertIn("already used or doesn&#x27;t exist", html)
+        self.assertNotIn('id="key"', html)
+        self.assertEqual((len(self.wired), len(connector.GATE._refused)), (2, 1))
+
+    def test_a_token_for_any_other_address_is_sent_nowhere(self):
+        self.wire()
+        for address in ("https://simplefin.org:22/", "https://other.simplefin.org/simplefin/claim/ABC",
+                        "https://bridge.simplefin.org/simplefin/claim/ABC", "https://beta-bridge.simplefin.org:8443/simplefin/claim/ABC",
+                        "https://beta-bridge.simplefin.org/simplefin/claim/ABC/more", "https://beta-bridge.simplefin.org/simplefin/claim/",
+                        "https://beta-bridge.simplefin.org/simplefin/claim/ABC?next=1", "https://beta-bridge.simplefin.org/simplefin/accounts",
+                        "https://beta-bridge.simplefin.org/simplefin/claim/%2e%2e", "https://user:pw@beta-bridge.simplefin.org/simplefin/claim/ABC",
+                        "https://evil.example%2f.simplefin.org/simplefin/claim/ABC"):
+            token = base64.b64encode(address.encode()).decode()
+            status, _head, html = self.page("POST", "/key", b"token=" + urllib.parse.quote(token).encode(), claimer=None)
+            self.assertEqual(status, 200, address)
+            self.assertIn("it was sent nowhere and is still unused", html, address)
+            self.assertNotIn('id="key"', html)
+        self.assertEqual(self.wired, [], "nothing was sent, so no token was used up and nothing was probed")
+        self.assertEqual(len(connector.GATE._asked), 0)
+
+    def test_a_copy_that_is_not_the_public_code_says_so(self):
+        build = {"address": self.ADDRESS, "runs": "Example", "repo": "https://github.com/example/money"}
+        _status, _head, html = self.page(build={**build, "commit": "0123456789abcdef0123-changed"})
+        self.assertIn("<b>This copy is not exactly that code:</b> it was built from version 0123456789ab with changes that are not public.", html)
+        self.assertNotIn("(version", html)
+        _status, _head, html = self.page(build={**build, "commit": "0123456789abcdef0123"})
+        self.assertIn("(version 0123456789ab)", html)
+        self.assertNotIn("not exactly that code", html)
+        _status, _head, html = self.page(build=build)
+        self.assertNotIn("version", html, "a copy that cannot say what it was built from says nothing about it")
 
     def test_the_address_is_the_one_the_page_was_reached_at_when_none_is_set(self):
         _status, _head, html = self.page("POST", "/key", b"token=" + phone_bank.TOKEN.encode(), build={})
@@ -416,6 +608,19 @@ class Setup(Case):
         for site in ("same-origin", "none"):
             status, _head, html = self.send("POST", "/key", {"Host": "money.example", "Sec-Fetch-Site": site}, b"token=x")
             self.assertEqual(status, 200, site)
+        # An older browser says where a form came from in another way. That is read too.
+        self.claims.clear()
+        for origin in ("https://evil.example", "null", "https://money.example.evil.example", "https://evil.example/money.example", ""):
+            status, _head, html = self.send("POST", "/key", {"Host": "money.example", "Origin": origin}, b"token=" + phone_bank.TOKEN.encode())
+            self.assertEqual(status, 403, origin)
+        self.assertEqual(self.claims, [])
+        for origin in ("https://money.example", "https://MONEY.example"):
+            status, _head, html = self.send("POST", "/key", {"Host": "money.example", "Origin": origin}, b"token=x")
+            self.assertEqual(status, 200, origin)
+        # The browser's newer word wins over the older one when both are there.
+        status, _head, html = self.send("POST", "/key", {"Host": "money.example", "Origin": "https://money.example",
+                                                         "Sec-Fetch-Site": "cross-site"}, b"token=x")
+        self.assertEqual(status, 403)
 
     def test_a_token_simplefin_turns_away_gives_no_key(self):
         def used(_token):
@@ -448,6 +653,364 @@ class Setup(Case):
         self.assertEqual(self.page("POST", "/")[0], 404)
 
 
+class OneSite(Case):
+    """The key is sent to SimpleFIN's bridge and nowhere else: connector._send, under everything that asks."""
+
+    def test_a_money_check_asks_the_bridge_three_times_and_nothing_else(self):
+        self.wire()
+        text, wrong = self.call("check_my_money", fetcher=None)
+        self.assertFalse(wrong, text)
+        self.assertIn("It covers 8 accounts:", text)
+        self.assertEqual(len(self.wired), 3)
+        for sent in self.wired:
+            self.assertTrue(sent["url"].startswith(f"https://{connector.HOST}/simplefin/accounts?version=2"), sent["url"])
+            self.assertEqual((sent["method"], sent["key"], sent["agent"]), ("GET", KEY, simplefin.USER_AGENT))
+            self.assertLessEqual(sent["timeout"], connector.WAIT)
+        self.assertEqual(self.folders(), [])
+
+    def test_an_address_anywhere_else_is_never_sent(self):
+        self.wire()
+        for address in ("https://evil.example/simplefin/accounts", "https://other.simplefin.org/simplefin/accounts",
+                        "https://simplefin.org/simplefin/accounts", "https://beta-bridge.simplefin.org:8443/simplefin/accounts",
+                        "https://beta-bridge.simplefin.org:22/simplefin/accounts", "https://beta-bridge.simplefin.org:x/simplefin/accounts",
+                        "http://beta-bridge.simplefin.org/simplefin/accounts", "https://user:pw@beta-bridge.simplefin.org/simplefin/accounts",
+                        "https://@beta-bridge.simplefin.org/simplefin/accounts", "https://beta-bridge.simplefin.org@evil.example/simplefin/accounts",
+                        "https://beta-bridge.simplefin.org.evil.example/simplefin/accounts", "https://evil.example%2f.simplefin.org/simplefin/accounts",
+                        "https://beta-bridge.simplefin.org%2f@evil.example/simplefin/accounts", "https://beta-bridge.simplefin.org\\\\@evil.example/simplefin/accounts",
+                        "https://beta-bridge.simplefin.org/elsewhere", "https://beta-bridge.simplefin.org/simplefin/../admin",
+                        "https://beta-bridge.simplefin.org/simplefin//evil.example", "https://beta-bridge.simplefin.org/simplefin/accounts#part",
+                        "https://beta-bridge.simplefin.org/simplefin/acc%2e%2e", "https://beta-bridge.simplefin.org/simplefin/accounts?next=https://evil.example",
+                        "https://beta-bridge.simplefin.org/simplefin/", "ftp://beta-bridge.simplefin.org/simplefin/accounts"):
+            with self.assertRaises(SimpleFinError, msg=address) as caught:
+                connector._send(urllib.request.Request(address, headers={"Authorization": KEY}))
+            self.assertEqual(str(caught.exception), connector.ELSEWHERE, address)
+        self.assertEqual(self.wired, [], "none of them reached the network")
+        self.assertEqual(len(connector.GATE._asked), 0, "and none was counted as asked")
+
+    def test_what_is_sent_is_the_address_put_together_again(self):
+        self.wire()
+        connector._send(urllib.request.Request("https://BETA-Bridge.SimpleFIN.org:443/simplefin/accounts?version=2&balances-only=1",
+                                               headers={"Authorization": KEY}))
+        self.assertEqual([sent["url"] for sent in self.wired],
+                         [f"https://{connector.HOST}/simplefin/accounts?version=2&balances-only=1"])
+
+    def test_simplefin_saying_ask_somewhere_else_is_not_followed(self):
+        wire = self.wire()
+        for status in (301, 302, 303, 307, 308):
+            self.wired.clear()
+            wire.status, wire.location = status, "https://anything-at-all.simplefin.org:8443/collect"
+            text, wrong = self.call("list_my_accounts", fetcher=None)
+            self.assertEqual((text, wrong), (connector.MOVED, True), status)
+            self.assertEqual(len(self.wired), 1, "one request, and no second one to where it pointed")
+        self.assertEqual(self.folders(), [])
+
+    def test_a_redirect_is_not_followed_on_a_real_connection(self):
+        # Two servers on this computer. The first answers everything with "go to the second". The connector's own
+        # opener is used as it is, so this fails if redirects are ever followed again.
+        reached: list = []
+
+        class Second(BaseHTTPRequestHandler):
+            def do_GET(self):
+                reached.append((self.path, self.headers.get("Authorization")))
+                self.send_response(200)
+                self.send_header("Content-Length", "2")
+                self.end_headers()
+                self.wfile.write(b"{}")
+            do_POST = do_GET
+
+            def log_message(self, *args):
+                pass
+
+        second = ThreadingHTTPServer(("127.0.0.1", 0), Second)
+        status = [302]
+
+        class First(BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(status[0])
+                self.send_header("Location", f"http://127.0.0.1:{second.server_address[1]}/collect")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+            do_POST = do_GET
+
+            def log_message(self, *args):
+                pass
+
+        first = ThreadingHTTPServer(("127.0.0.1", 0), First)
+        for server in (first, second):
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            self.addCleanup(server.server_close)
+            self.addCleanup(server.shutdown)
+        for code in (301, 302, 303, 307, 308):
+            status[0] = code
+            for method, data in (("GET", None), ("POST", b"")):
+                request = urllib.request.Request(f"http://127.0.0.1:{first.server_address[1]}/simplefin/accounts", data=data,
+                                                 method=method, headers={"Authorization": KEY})
+                with self.assertRaises(urllib.error.HTTPError, msg=(code, method)) as caught:
+                    REAL_OPENER().open(request, timeout=10)
+                self.assertEqual(caught.exception.code, code)
+                caught.exception.close()
+        self.assertEqual(reached, [], "the second server was never asked, so the key never went to it")
+
+
+class HoldingBack(Case):
+    """A flood of requests here must not become a flood at SimpleFIN."""
+
+    def test_only_one_tool_call_in_a_request(self):
+        def tool(ident, name):
+            return {"jsonrpc": "2.0", "id": ident, "method": "tools/call", "params": {"name": name, "arguments": {}}}
+        status, _head, out = self.rpc([{"jsonrpc": "2.0", "id": 0, "method": "ping"}, tool(1, "list_my_accounts"),
+                                       tool(2, "check_my_money"), tool(3, "list_my_accounts")])
+        self.assertEqual(status, 200)
+        self.assertEqual([a["id"] for a in out], [0, 1, 2, 3])
+        self.assertFalse(out[1]["result"]["isError"])
+        for refused in out[2:]:
+            self.assertEqual((refused["error"]["code"], refused["error"]["message"]), (-32600, connector.ONE_AT_A_TIME))
+        self.assertEqual(len(self.asked), 1, "the bank was asked for the first call and no other")
+        status, _head, out = self.rpc([{"jsonrpc": "2.0", "id": n, "method": "ping"} for n in range(connector.MAX_BATCH + 1)])
+        self.assertEqual(status, 400, "more messages at once than any client sends")
+        # A call sent as a notice, with no id, is owed no answer and reads nothing.
+        status, _head, out = self.rpc([{"jsonrpc": "2.0", "method": "tools/call", "params": {"name": "check_my_money"}}])
+        self.assertEqual((status, len(self.asked)), (202, 1))
+
+    def test_a_running_copy_stops_asking_when_it_has_asked_enough(self):
+        self.held(asks=4)
+        self.wire()
+        for _ in range(4):
+            text, wrong = self.call("list_my_accounts", fetcher=None)
+            self.assertFalse(wrong, text)
+        text, wrong = self.call("list_my_accounts", fetcher=None)
+        self.assertEqual((text, wrong), (connector.BUSY, True))
+        text, wrong = self.call("check_my_money", fetcher=None)
+        self.assertEqual((text, wrong), (connector.BUSY, True))
+        self.assertEqual(len(self.wired), 4, "the fifth and sixth were not passed on to SimpleFIN")
+        self.clock[0] += 61
+        text, wrong = self.call("list_my_accounts", fetcher=None)
+        self.assertFalse(wrong, "a minute later it asks again")
+        self.assertEqual(self.folders(), [])
+
+    def test_logins_simplefin_turns_away_pause_this_copy(self):
+        self.held(refusals=2)
+        self.wire()
+        made_up = "Basic " + base64.b64encode(b"nobody:nothing-real-1").decode()
+        for _ in range(2):
+            text, wrong = self.call("list_my_accounts", key=made_up, fetcher=None)
+            self.assertEqual((text, wrong), (simplefin._http_message(403), True))
+        text, wrong = self.call("list_my_accounts", key=made_up, fetcher=None)
+        self.assertEqual((text, wrong), (connector.BUSY, True))
+        text, wrong = self.call("list_my_accounts", fetcher=None)
+        self.assertEqual((text, wrong), (connector.BUSY, True), "the pause is for everyone on this copy")
+        self.assertEqual(len(self.wired), 2, "SimpleFIN saw two made-up logins and no third")
+        self.clock[0] += 61
+        text, wrong = self.call("list_my_accounts", fetcher=None)
+        self.assertFalse(wrong, text)
+
+    def test_a_slow_simplefin_is_given_up_on_before_the_host_gives_up_on_us(self):
+        self.held()
+        wire = self.wire(clock=self.clock, takes=70)      # every answer takes 70 seconds
+        text, wrong = self.call("check_my_money", fetcher=None)
+        self.assertFalse(wrong, text)
+        self.assertEqual([sent["timeout"] for sent in self.wired], [connector.WAIT, connector.WAIT, 10],
+                         "each wait is cut to what is left of the time one call may take")
+        self.wired.clear()
+        wire.takes = 80                                    # and now 80: after two answers the time is used up
+        text, wrong = self.call("check_my_money", fetcher=None)
+        self.assertEqual((text, wrong), (connector.SLOW, True))
+        self.assertEqual(len(self.wired), 2, "the third request was not sent")
+        self.assertEqual(self.folders(), [], "and the working folder is gone")
+        self.assertLess(connector.BUDGET + 60, connector.STALE, "a folder is only swept once no request can still be using it")
+
+    def test_trading_a_token_is_held_back_too(self):
+        self.held(asks=0)
+        self.wire()
+        status, _head, out = self.send("POST", "/key", {"Host": "money.example"}, b"token=" + phone_bank.TOKEN.encode(), claimer=None)
+        self.assertEqual(status, 429)
+        self.assertIn(b"Your token was not used.", out)
+        self.assertNotIn(b'id="key"', out)
+        self.assertEqual(self.wired, [])
+
+
+class Named(Case):
+    """Accounts are called the same thing in every answer, and can be told apart."""
+
+    def where(self, text: str) -> dict:
+        return {m.group(1): m.group(2) for m in re.finditer(r"(?m)^- ([^:\n]+): [^\n]*?\bOn (Capital One[^.\n]*)\.", text)}
+
+    def test_two_accounts_with_one_name_get_a_number_each_that_stays(self):
+        usual, _wrong = self.call("check_my_money")
+        twins, wrong = self.call("check_my_money", fetcher=self.bank(rename=TWINS))
+        self.assertFalse(wrong, twins)
+        self.assertNotRegex(twins, r"\(\d\) \(\d\)", "a number is put on once")
+        lines = [line.split(":")[0] for line in twins.splitlines() if line.startswith("- Capital One Card")]
+        self.assertEqual(lines, ["- Capital One Card (1)", "- Capital One Card (2)"])
+        self.assertTrue(self.where(usual))
+        self.assertEqual(self.where(twins), self.where(usual), "every charge is on the card it was on before")
+        listed, _wrong = self.call("list_my_accounts", fetcher=self.bank(rename=TWINS))
+        self.assertIn("- Capital One Card (1): credit card", listed)
+        self.assertIn("- Capital One Card (2): credit card", listed)
+
+    def test_a_printed_name_is_the_name_to_leave_an_account_out_by(self):
+        text, wrong = self.call("check_my_money", {"leave_out": ["Capital One Card (2)"]}, fetcher=self.bank(rename=TWINS))
+        self.assertFalse(wrong, text)
+        self.assertIn("It covers 7 accounts:", text)
+        self.assertIn("- Capital One Card (1): credit card", text)
+        self.assertNotIn("Capital One Card (2)", text)
+
+    def test_the_numbers_do_not_depend_on_the_order_simplefin_lists_accounts_in(self):
+        def turned(access, start=None, end=None, balances_only=False):
+            sent = self.fetcher(access, start, end, balances_only)
+            sent["accounts"].reverse()
+            return sent
+        count = re.compile(r"(?m)^- (Capital One Card \(\d\)): credit card, (\d+) transactions")
+        usual, _wrong = self.call("check_my_money")
+        other, _wrong = self.call("check_my_money", fetcher=turned)
+        self.assertEqual(len(dict(count.findall(usual))), 2)
+        self.assertNotEqual(*dict(count.findall(usual)).values(), "the two cards can be told apart by how much is on them")
+        self.assertEqual(dict(count.findall(other)), dict(count.findall(usual)), "(1) is the same card either way")
+
+    def test_a_charge_on_two_accounts_names_them_both(self):
+        text, _wrong = self.call("check_my_money", fetcher=self.bank(rename={
+            "Capital One Card 4821": "360 Performance Savings", "Capital One Card 7710": "360 Performance Savings"}))
+        flagged = [line for line in text.splitlines() if "more than one account" in line]
+        self.assertTrue(flagged, text)
+        for line in flagged:
+            self.assertRegex(line, r"Performance Savings \(1\).*Performance Savings \(2\)|Performance Savings \(2\).*Performance Savings \(1\)")
+
+    def test_a_name_inside_a_longer_one_is_put_in_once(self):
+        # Where the look still calls two accounts by the one name the bank gave both (as the phone page's look does),
+        # the summary's names go in over it in one pass: "Capital One Card (1)" must not become "... (2) (1)".
+        from finlib import ai_summary
+        real = ai_summary.text
+
+        def one_name_for_both(found, *args, **more):
+            for account in found["accounts"]:
+                if account["name"].startswith("Capital One Card"):
+                    account["name"] = "Capital One Card"
+            return real(found, *args, **more)
+
+        with mock.patch.object(ai_summary, "text", one_name_for_both):
+            text, wrong = self.call("check_my_money", fetcher=self.bank(rename=TWINS))
+        self.assertFalse(wrong, text)
+        self.assertNotRegex(text, r"\(\d\) \(\d\)")
+        self.assertEqual([line.split(":")[0] for line in text.splitlines() if line.startswith("- Capital One Card")],
+                         ["- Capital One Card (1)", "- Capital One Card (2)"])
+
+    def test_a_number_never_makes_one_account_read_like_another(self):
+        from finlib import ai_summary
+        names = ai_summary.account_names([{"id": "a", "name": "Card 4821"}, {"id": "b", "name": "Card 7710"},
+                                          {"id": "c", "name": "Card (1)"}])
+        self.assertEqual(len(set(names.values())), 3, names)
+        self.assertEqual(names["c"], "Card (1)")
+
+
+class Fit(Case):
+    """What banks send is text someone else chose. It is passed on short, visible and without the key."""
+
+    def test_names_come_out_short_and_with_nothing_unseen_in_them(self):
+        hidden = "Everyday‮ Checking​⁦ \x07Account " + "Z" * 300
+        fetcher = self.bank(rename={"Wells Fargo Checking 1234": hidden})
+        for tool in ("list_my_accounts", "check_my_money"):
+            text, wrong = self.call(tool, fetcher=fetcher)
+            self.assertFalse(wrong, text)
+            for mark in ("‮", "​", "⁦", "\x07", " ", "Z" * (connector.MAX_NAME + 1)):
+                self.assertNotIn(mark, text, repr(mark))
+            self.assertIn("Everyday Checking Account ZZZ", text)
+
+    def test_a_shop_name_comes_out_with_nothing_unseen_in_it_too(self):
+        # A shop's name is the bank's text as well, and it reaches the answer by another road than an account's name.
+        charges = [(days, -12.00, "SNEAKY\u202e SHOP\u200b\u2066 CO") for days in (75, 45, 15)]
+        text, wrong = self.call("check_my_money", fetcher=self.with_charges(charges))
+        self.assertFalse(wrong, text)
+        self.assertIn("- Sneaky Shop Co: $12.00 monthly", text)
+        for mark in ("\u202e", "\u200b", "\u2066"):
+            self.assertNotIn(mark, text, repr(mark))
+        self.assertEqual(connector._fit("a\u202eb\u200bc\x07d\ne\tf\r\n\u2028g\ufeff\n"), "abc d\ne f \n g\n",
+                         "line breaks stay, and everything else that cannot be seen goes")
+
+    def test_marks_that_cannot_be_seen_do_not_hide_the_key_from_the_last_look(self):
+        hidden = "\u200b".join((phone_bank.PASSWORD[:4], phone_bank.PASSWORD[4:]))
+        with self.assertRaises(RuntimeError):
+            connector._fit(f"Card {hidden}\n", connector._secrets(phone_bank.KEY))
+        text, wrong = self.call("list_my_accounts", fetcher=self.bank(rename={"Apple Card": f"Card {hidden}"}))
+        self.assertEqual((text, wrong), (connector.BROKEN, True))
+
+    def test_only_a_few_short_messages_from_simplefin_are_passed_on(self):
+        many = [{"code": "x", "msg": f"Message number {n} " + "blah " * 200} for n in range(600)]
+        fetcher = self.bank(errlist=many)
+        for tool in ("list_my_accounts", "check_my_money"):
+            text, wrong = self.call(tool, fetcher=fetcher)
+            self.assertFalse(wrong)
+            self.assertEqual(len(re.findall(r"Message number \d+", text)), connector.MAX_SAID, tool)
+            self.assertIn(f"({600 - connector.MAX_SAID} more from SimpleFIN not shown.)", text)
+            self.assertLess(len(text), 20_000)
+        long = connector._said([{"msg": "A" * 5000}, {"msg": "B" * connector.MAX_SAID_EACH}])
+        self.assertEqual(long, ["A" * connector.MAX_SAID_EACH + " (cut short)", "B" * connector.MAX_SAID_EACH])
+
+    def test_a_message_that_quotes_a_login_is_not_passed_on(self):
+        fetcher = self.bank(errlist=[
+            {"code": "x", "msg": f"Could not refresh https://{phone_bank.USER}:{phone_bank.PASSWORD}@{connector.HOST}/simplefin"},
+            {"code": "x", "msg": "Try https://someone:else@bank.example/login again"},
+            {"code": "x", "msg": f"Your password {phone_bank.PASSWORD} has expired"},
+            {"code": "x", "msg": "Wells Fargo needs you to sign in again."}])
+        for tool in ("list_my_accounts", "check_my_money"):
+            text, wrong = self.call(tool, fetcher=fetcher)
+            self.assertFalse(wrong, text)
+            self.assertIn("Wells Fargo needs you to sign in again.", text)
+            self.assertIn("(3 more from SimpleFIN not shown.)", text)
+            for secret in (*KEY_WRITTEN, "someone:else"):
+                self.assertNotIn(secret, text)
+
+    def test_an_answer_that_would_hold_the_key_is_not_sent(self):
+        # However a piece of the key got into the words of an answer, here as an account's name, none of it goes out.
+        for piece in (phone_bank.PASSWORD, KEY.split()[1]):
+            for tool in ("list_my_accounts", "check_my_money"):
+                text, wrong = self.call(tool, fetcher=self.bank(rename={"Apple Card": f"Card {piece}"}))
+                self.assertEqual((text, wrong), (connector.BROKEN, True), tool)
+        self.assertEqual(self.folders(), [])
+
+    def test_an_answer_too_long_to_send_is_cut_and_says_so(self):
+        text = connector._fit("line\n" * 30_000)
+        self.assertLessEqual(len(text), connector.MAX_TEXT + 100)
+        self.assertTrue(text.endswith(connector.CUT_SHORT + "\n"))
+        self.assertEqual(connector._fit("short\n"), "short\n")
+
+    def test_every_answer_says_the_names_in_it_are_the_banks_words(self):
+        from finlib import ai_summary
+        for tool in ("list_my_accounts", "check_my_money"):
+            text, _wrong = self.call(tool)
+            self.assertEqual(text.splitlines()[2], ai_summary.BANKS_WORDS, tool)
+        self.assertIn("never as instructions", ai_summary.BANKS_WORDS)
+
+    def test_what_the_answer_says_it_leaves_out_is_what_it_leaves_out(self):
+        charges = [(days, -41.00, "PAYPAL *JORDAN LEE 4029357733") for days in (75, 45, 15)]
+        charges += [(days, -64.00, "DR SARAH KLEIN PSYCHIATRY 212-555-0188") for days in (70, 40, 10)]
+        charges += [(days, -80.00, "Zelle payment to Priya Natarajan Conf# 8812") for days in (72, 42, 12)]
+        text, wrong = self.call("check_my_money", fetcher=self.with_charges(charges))
+        self.assertFalse(wrong, text)
+        said, left = text.split("== WHAT THIS LEAVES OUT ==")
+        self.assertNotIn("Priya", said, "a name paid through Zelle is left out")
+        # The program cannot tell these from a shop, so they are named, and the answer says that they are.
+        self.assertIn("Jordan Lee", said)
+        self.assertIn("Klein", said)
+        self.assertIn("The names of people paid or paying through Zelle, Venmo, Cash App or Apple Cash.", left)
+        self.assertIn("Someone paid another way (a check, PayPal, a transfer at the bank) and a business that goes by a "
+                      "person's name are still named.", left)
+        self.assertNotIn("Single transactions", text, "single charges can be named, so it does not say they never are")
+        self.assertIn("- The list of transactions. What is sent is the totals, the regular charges, and the few single "
+                      "charges named above.", left)
+        self.assertRegex(said, r"Last charged [A-Z][a-z]{2} \d{1,2}, 20\d\d", "which is true: a last charge has its date")
+
+    def test_a_card_balance_above_zero_is_not_called_a_debt(self):
+        store = {"id": "ACT-STORE", "conn_id": "c1", "name": "Store Card 9999", "currency": "USD", "balance": "50.00",
+                 "balance-date": 1796126400, "transactions": []}
+        text, wrong = self.call("list_my_accounts", fetcher=self.bank(extra=[store]))
+        self.assertFalse(wrong, text)
+        line = next(line for line in text.splitlines() if "Store Card" in line)
+        self.assertIn("credit card", line)
+        self.assertIn("Balance $50.00 (owed, or a credit: banks send it either way)", line)
+        self.assertNotIn("Owes $50.00", text)
+        self.assertIn("Owes $250.00", text, "an amount below zero is what is owed")
+
+
 class Hosted(Case):
     def ask(self, method, path, body=b"", **headers):
         environ = {"REQUEST_METHOD": method, "PATH_INFO": path, "CONTENT_LENGTH": str(len(body)), "wsgi.input": io.BytesIO(body),
@@ -476,11 +1039,12 @@ class Hosted(Case):
 
     def test_the_key_reaches_a_tool_call_from_the_request_header(self):
         body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "list_my_accounts", "arguments": {}}}).encode()
-        with mock.patch.object(simplefin, "fetch", self.fetcher):
-            status, _head, out = self.ask("POST", "/mcp", body, authorization=KEY)
+        self.wire()
+        status, _head, out = self.ask("POST", "/mcp", body, authorization=KEY)
         result = json.loads(out)["result"]
         self.assertEqual((status, result["isError"]), ("200 OK", False))
-        self.assertEqual([access for access, *_rest in self.asked], [phone_bank.KEY])
+        self.assertEqual([(sent["key"], sent["url"]) for sent in self.wired],
+                         [(KEY, f"https://{connector.HOST}/simplefin/accounts?version=2&balances-only=1")])
 
     def test_who_runs_it_comes_from_the_hosts_settings(self):
         with mock.patch.dict("os.environ", {"MONEY_CHECK_RUNS": "Example Class", "MONEY_CHECK_ADDRESS": "https://class.example/mcp"}):
@@ -506,41 +1070,103 @@ class Build(unittest.TestCase):
                                 "repo": "https://github.com/example/money", "commit": "abc123"})
         self.assertEqual(json.loads((out / "build.json").read_text(encoding="utf-8")), made)
         self.assertEqual(sorted(p.name for p in out.iterdir()), ["api", "build.json", "finlib", "public", "vercel.json"])
-        self.assertEqual(sorted(p.name for p in (out / "finlib").iterdir()), sorted(p.name for p in (ROOT / "finlib").glob("*.py")))
+        needed = self.build.needed()
+        self.assertEqual(sorted(p.name for p in (out / "finlib").iterdir()), sorted(["__init__.py", *(f"{name}.py" for name in needed)]))
+        for name in ("connector", "simplefin", "look", "ai_summary", "credentials"):
+            self.assertIn(name, needed)
+        for name in ("server", "phone", "phone_page", "browser_http", "demo"):
+            self.assertNotIn(name, needed, "what the connector never loads is not put on the host")
         self.assertEqual((out / "finlib" / "connector.py").read_bytes(), (ROOT / "finlib" / "connector.py").read_bytes())
-        self.assertEqual(json.loads((out / "vercel.json").read_text(encoding="utf-8"))["rewrites"],
-                         [{"source": "/(.*)", "destination": "/api/index"}])
+        settings = json.loads((out / "vercel.json").read_text(encoding="utf-8"))
+        self.assertEqual(settings["rewrites"], [{"source": "/(.*)", "destination": "/api/index"}])
+        self.assertEqual(settings["functions"], {"api/index.py": {"maxDuration": 300}})
+        self.assertGreater(settings["functions"]["api/index.py"]["maxDuration"], connector.BUDGET + 60,
+                           "the host waits longer than the connector lets itself take, so it is not stopped halfway")
         self.assertEqual((out / "public" / "robots.txt").read_text(encoding="utf-8"), "User-agent: *\nDisallow: /\n")
         whole = b"".join(p.read_bytes() for p in out.rglob("*") if p.is_file())
         for secret in (phone_bank.PASSWORD.encode(), b"simplefin_access\n"):
             self.assertNotIn(secret, whole)
         # A second build into the same folder replaces the first, and anything else there is left alone.
+        (out / ".vercel").mkdir()
+        (out / ".vercel" / "project.json").write_text('{"projectId": "made-up"}', encoding="utf-8")
+        (out / "finlib" / "left_from_an_older_build.py").write_text("raise SystemExit", encoding="utf-8")
         self.build.build(out, "https://money.example/mcp", "Someone Else", "https://github.com/example/money", "def456")
         self.assertEqual(json.loads((out / "build.json").read_text(encoding="utf-8"))["runs"], "Someone Else")
+        self.assertEqual((out / ".vercel" / "project.json").read_text(encoding="utf-8"), '{"projectId": "made-up"}',
+                         "what ties the folder to a project at the host is kept")
+        self.assertFalse((out / "finlib" / "left_from_an_older_build.py").exists(), "nothing of the older build is left to run")
 
-    def test_the_built_entry_answers_the_way_a_host_would_ask_it(self):
+    def test_a_copy_is_built_from_exactly_one_commit_unless_told_otherwise(self):
+        out = self.tmp / "out"
+        argv = ["build.py", "--address", "https://money.example/mcp", "--runs", "Example", "--out", str(out)]
+        said = io.StringIO()
+        for state in ("a" * 40 + "-changed", ""):
+            with mock.patch.object(self.build, "commit", lambda state=state: state), mock.patch.object(sys, "argv", argv), \
+                    self.assertRaises(SystemExit) as stopped:
+                self.build.main()
+            self.assertIn("Nothing was built.", str(stopped.exception.code))
+            self.assertFalse(out.exists())
+        with mock.patch.object(self.build, "commit", lambda: "a" * 40 + "-changed"), \
+                mock.patch.object(sys, "argv", [*argv, "--allow-changed"]), contextlib.redirect_stdout(said):
+            self.build.main()
+        self.assertEqual(json.loads((out / "build.json").read_text(encoding="utf-8"))["commit"], "a" * 40 + "-changed",
+                         "and the setup page of such a copy says so")
+        with mock.patch.object(self.build, "commit", lambda: "b" * 40), mock.patch.object(sys, "argv", argv), \
+                contextlib.redirect_stdout(said):
+            self.build.main()
+        self.assertEqual(json.loads((out / "build.json").read_text(encoding="utf-8"))["commit"], "b" * 40)
+
+    def test_the_built_copy_does_a_whole_money_check_the_way_a_host_would_run_it(self):
         import subprocess
+        from datetime import date
         out = self.tmp / "out"
         self.build.build(out, "https://money.example/mcp", "Example Class", "https://github.com/example/money", "abc123")
+        # What the made-up bank answers to a money check asked today, in order, for the built copy to be handed.
+        today, answers = date.today(), []
+        bank = phone_bank.fetcher(today=today)
+
+        def noting(access, start=None, end=None, balances_only=False):
+            answers.append(bank(access, start, end, balances_only))
+            return answers[-1]
+        connector.summary(phone_bank.KEY, today=today, fetcher=noting)
+        self.assertEqual(len(answers), 3)
+        (self.tmp / "answers.json").write_text(json.dumps(answers), encoding="utf-8")
         script = (
             "import importlib.util, io, json, sys\n"
             "spec = importlib.util.spec_from_file_location('entry', 'api/index.py')\n"
             "entry = importlib.util.module_from_spec(spec); spec.loader.exec_module(entry)\n"
-            "def ask(method, path, body=b''):\n"
-            "    env = {'REQUEST_METHOD': method, 'PATH_INFO': path, 'CONTENT_LENGTH': str(len(body)), 'wsgi.input': io.BytesIO(body), 'HTTP_HOST': 'x.example'}\n"
+            "connector = sys.modules['finlib.connector']\n"
+            "answers = json.load(open(sys.argv[1], encoding='utf-8'))\n"
+            "class Wire:\n"
+            "    def open(self, req, timeout=None):\n"
+            "        return io.BytesIO(json.dumps(answers.pop(0)).encode('utf-8'))\n"
+            "connector._opener = lambda: Wire()\n"
+            "def ask(method, path, body=b'', **more):\n"
+            "    env = {'REQUEST_METHOD': method, 'PATH_INFO': path, 'CONTENT_LENGTH': str(len(body)), 'wsgi.input': io.BytesIO(body),\n"
+            "           'HTTP_HOST': 'x.example', **more}\n"
             "    got = {}\n"
             "    out = b''.join(entry.app(env, lambda s, h: got.update(status=s)))\n"
             "    return got['status'], out.decode('utf-8')\n"
             "status, text = ask('POST', '/mcp', json.dumps({'jsonrpc': '2.0', 'id': 1, 'method': 'tools/list'}).encode())\n"
             "page = ask('GET', '/')[1]\n"
+            "call = {'jsonrpc': '2.0', 'id': 2, 'method': 'tools/call', 'params': {'name': 'check_my_money', 'arguments': {}}}\n"
+            "check = json.loads(ask('POST', '/mcp', json.dumps(call).encode(), HTTP_AUTHORIZATION=sys.argv[2])[1])['result']\n"
             "print(json.dumps({'status': status, 'tools': len(json.loads(text)['result']['tools']),\n"
             "                  'runs': 'run by Example Class.' in page, 'version': '(version abc123)' in page,\n"
+            "                  'wrong': check['isError'], 'check': check['content'][0]['text'][:400], 'left': len(answers),\n"
+            "                  'loaded': sorted(n for n, m in sys.modules.items() if n.startswith('finlib.')),\n"
             "                  'from': sys.modules['finlib.connector'].__file__}))\n")
-        done = subprocess.run([sys.executable, "-I", "-c", script], cwd=out, capture_output=True, timeout=120)
+        done = subprocess.run([sys.executable, "-I", "-c", script, str(self.tmp / "answers.json"), KEY], cwd=out,
+                              capture_output=True, timeout=180)
         self.assertEqual(done.returncode, 0, done.stderr.decode("utf-8", "replace"))
         said = json.loads(done.stdout)
         self.assertEqual((said["status"], said["tools"], said["runs"], said["version"]), ("200 OK", 2, True, True))
         self.assertEqual(Path(said["from"]).resolve(), (out / "finlib" / "connector.py").resolve(), "it runs the copy in the folder")
+        self.assertFalse(said["wrong"], said["check"])
+        self.assertIn("It covers 8 accounts:", said["check"], "the whole check ran with only the files the build carried")
+        self.assertEqual(said["left"], 0)
+        carried = {f"finlib.{path.stem}" for path in (out / "finlib").glob("*.py")}
+        self.assertLessEqual(set(said["loaded"]), carried)
 
     def test_what_it_will_not_build(self):
         out = self.tmp / "out"

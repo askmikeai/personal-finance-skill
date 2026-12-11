@@ -36,7 +36,7 @@ jobs:
           node --check phone/screen.mjs
       - name: Test financial dashboard rendering when present
         if: ${{ hashFiles('tests/test_financial_dashboard.js') != '' }}
-        run: node --test tests/test_financial_dashboard.js tests/test_sync_messages.js
+        run: node --test tests/test_financial_dashboard.js tests/test_sync_messages.js tests/test_connector_page.js
       - name: Test the program inside Pyodide, as the phone page runs it
         run: node --test tests/phone_pyodide.test.mjs
 
