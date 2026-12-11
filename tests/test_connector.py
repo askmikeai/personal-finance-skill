@@ -343,7 +343,8 @@ class TheKey(Case):
     def test_the_key_is_read_however_claudes_box_sent_it(self):
         bare = KEY.split()[1]
         for headers in ({"Authorization": KEY}, {"authorization": "basic " + bare}, {"Authorization": "Bearer " + KEY},
-                        {"Authorization": "Bearer " + bare}, {"Authorization": bare}, {"X-API-Key": KEY}, {"x-auth-token": bare}):
+                        {"Authorization": "Bearer " + bare}, {"Authorization": bare}, {"X-API-Key": KEY}, {"x-auth-token": bare},
+                        {"x-api-key": bare}, {"api-key": bare}):
             self.asked.clear()
             text, wrong = self.call("list_my_accounts", key="", headers=headers)
             self.assertFalse(wrong, headers)
@@ -513,8 +514,9 @@ class Setup(Case):
         # Claude's box sends an API key as "Authorization: Bearer" or with nothing in front, or in a header of its own.
         for sent in (shown, "Bearer " + shown, "bearer  " + shown, "Basic " + shown, "Bearer Basic " + shown):
             self.assertEqual(connector.access_from(sent), phone_bank.KEY, sent)
-        for words in ("choose <b>API key</b>", "choose <b>No sign-in</b>, open <b>Request headers</b>", "<code>authorization</code>",
-                      "Claude cannot change a key once it is saved"):
+        for words in ("leave <b>No sign-in</b> chosen", "Under <b>Request headers</b>, tap <b>Add header</b>",
+                      "choose <code>x-api-key</code> as its name", "asks for an <b>API key</b> instead",
+                      "Do not tap outside the box", "Claude cannot change a key once it is saved"):
             self.assertIn(words, html)
 
     def test_the_policy_allows_exactly_the_style_and_script_the_page_holds(self):

@@ -84,9 +84,10 @@ KINDS_SAID = {"bank": "bank", "bank account": "bank", "checking": "bank", "savin
               "brokerage": "brokerage", "investment": "brokerage", "investment account": "brokerage"}
 
 NO_KEY = ("This connector was added without its key, so it cannot read anything. Tell the person: in Claude, open "
-          "Connectors, remove Money Check, and add it again, choosing API key and pasting the key from the Money Check "
-          "setup page. Where the box has no API key choice: No sign-in, then a request header named authorization "
-          "with the key as its value. Never ask the person to paste the key into this chat.")
+          "Connectors, remove Money Check, and add it again. After Continue, leave No sign-in chosen, tap Add header "
+          "under Request headers, choose x-api-key as its name and paste the key from the Money Check setup page as its "
+          "value (where the box asks for an API key instead, paste it there). Never ask the person to paste the key "
+          "into this chat.")
 BAD_KEY = ("The key saved with this connector is not a Money Check key. Tell the person to remove the connector in "
            "Claude and add it again, pasting the whole key from the Money Check setup page. Never ask the person to "
            "paste the key into this chat.")
@@ -173,7 +174,7 @@ TOOLS = [
 # can send it with "Bearer " in front or with nothing, in any of the headers below, and an earlier copy of this page
 # gave it with "Basic " in front. All of those are read as the same key.
 _KEY = re.compile(r"(?:bearer\s+)?(?:basic\s+)?([A-Za-z0-9+/]{4,600}={0,2})", re.I)
-KEY_HEADERS = ("authorization", "x-api-key", "x-auth-token")    # the header names Claude lets every connector use
+KEY_HEADERS = ("authorization", "x-api-key", "x-auth-token", "api-key")    # the names Claude's add box offers for a key
 A_TOKEN = "a setup token"               # what access_from says when it was handed a setup token
 CHANGED = "-changed"                    # what connector/build.py puts after the commit of a checkout with changes in it
 
@@ -765,16 +766,16 @@ def _key_page(build: dict, key: str, address: str) -> tuple[int, dict, bytes]:
         '<section class="card"><h2>2. Add the connector in Claude</h2><ol>'
         "<li>Tap the button below. Claude opens its <b>Add custom connector</b> box with the name and address filled in. "
         "Sign in if it asks.</li>"
-        "<li>Where it asks how to sign in, choose <b>API key</b> and paste your key. Leave “Send as” the way it is. "
-        "If there is no API key choice, choose <b>No sign-in</b>, open <b>Request headers</b> (it can be under "
-        "Advanced or Other options), pick <code>authorization</code> and paste your key as its value.</li>"
-        "<li>Tap <b>Add</b>.</li></ol>"
+        "<li>Tap <b>Continue</b>. Under <b>Authentication</b>, leave <b>No sign-in</b> chosen.</li>"
+        "<li>Under <b>Request headers</b>, tap <b>Add header</b>, choose <code>x-api-key</code> as its name, and paste "
+        "your key as its value. If the box asks for an <b>API key</b> instead, paste it there.</li>"
+        "<li>Tap <b>Add</b>. Do not tap outside the box before that: it closes and drops what you typed.</li></ol>"
         f'<a class="btn" href="{escape(link, quote=True)}" target="_blank" rel="noopener noreferrer">Add to Claude</a>'
         f'<a class="btn quiet" href="{escape(link + IN_BROWSER, quote=True)}" target="_blank" rel="noopener noreferrer">'
         "Add in the browser instead</a>"
         '<p class="muted small">Use the second button if the Claude app opens and you find no place for a key there.</p>'
-        f'<p class="muted small">If the button does nothing: in Claude open Connectors (under Customize or Settings), '
-        f"choose Add custom connector, and type the name <code>{TITLE}</code> and the address "
+        f'<p class="muted small">If the button does nothing: in the Claude app tap <b>+</b> in a chat, then '
+        f"<b>Connectors</b>, then <b>+</b> at the top (on the web: Settings, then Connectors), choose Add custom connector, and type the name <code>{TITLE}</code> and the address "
         f"<code>{escape(address)}</code> yourself.</p>"
         f'<p class="muted small">Claude cannot change a key once it is saved. If you pasted the wrong thing, remove {TITLE} '
         "under Connectors and add it again. If you find no place for a key, also not under Advanced, your Claude account "
