@@ -1078,14 +1078,16 @@
     state.calProj = proj;
     const month = b.events.filter(e => { const d = parseDate(e.date); return d >= m0 && d < m1; });
     const sumOf = f => month.filter(f).reduce((s, e) => s + Math.abs(e.amount_cents), 0);
+    const narrow = window.innerWidth < 700;                    // a phone: the same totals and key in fewer words
     $("cal-sum").replaceChildren(
-      el("span", { class: "in", text: `+${whole(sumOf(e => e.kind === "pay"))} expected income` }),
-      el("span", { text: `−${whole(sumOf(e => e.affects_cash && e.amount_cents < 0 && e.kind !== "transfer"))} bills and card payments` }),
-      el("span", { class: "muted", text: `${whole(sumOf(e => e.kind === "charge"))} more charged to cards` }));
+      el("span", { class: "in", text: `+${whole(sumOf(e => e.kind === "pay"))} ${narrow ? "income" : "expected income"}` }),
+      el("span", { text: `−${whole(sumOf(e => e.affects_cash && e.amount_cents < 0 && e.kind !== "transfer"))} ${narrow ? "bills" : "bills and card payments"}` }),
+      el("span", { class: "muted", text: `${whole(sumOf(e => e.kind === "charge"))} ${narrow ? "on cards" : "more charged to cards"}` }));
     $("cal-legend").replaceChildren(
-      el("span", { class: "k-in", text: "Money coming in" }), el("span", { class: "k-out", text: "Bill or card payment (cash)" }),
-      el("span", { class: "k-card", text: "Charged to a card" }), el("span", { class: "k-risk", text: "Overdraft risk" }),
-      view ? el("span", { class: "k-bal", text: `Projected end-of-day balance (${projName(state.projAcct).toLowerCase()})` }) : "");
+      el("span", { class: "k-in", text: narrow ? "Coming in" : "Money coming in" }),
+      el("span", { class: "k-out", text: narrow ? "Paid from your bank" : "Bill or card payment (cash)" }),
+      el("span", { class: "k-card", text: narrow ? "On a card" : "Charged to a card" }), el("span", { class: "k-risk", text: "Overdraft risk" }),
+      view ? el("span", { class: "k-bal", text: narrow ? "Balance at day's end" : `Projected end-of-day balance (${projName(state.projAcct).toLowerCase()})` }) : "");
 
     const grid = $("calendar-chart");
     grid.replaceChildren(...["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].map(d => el("div", { class: "cal-dow", text: d })));

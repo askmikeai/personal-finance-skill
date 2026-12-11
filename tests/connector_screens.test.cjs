@@ -153,7 +153,27 @@ async function onAPhone(browser, engine) {
   await view.locator("#calendar-section:not([data-chat-hidden])").waitFor();
   await page.waitForTimeout(200);
   assert.ok(await frameHeight(page) <= inlineMax + 1);
+  const month = await view.locator("html").evaluate(() => {
+    const days = [...document.querySelectorAll("#calendar-chart .cal-day")], app = document.getElementById("app").getBoundingClientRect();
+    const rows = new Set(days.map((d) => Math.round(d.getBoundingClientRect().height)));
+    return { cut: document.documentElement.hasAttribute("data-cut"), last: days[days.length - 1].getBoundingClientRect().bottom, bottom: app.bottom, rows: [...rows] };
+  });
+  assert.equal(month.cut, false, "the whole month shows in the chat, nothing faded out");
+  assert.ok(month.last <= month.bottom, `the last week shows: ${month.last} in ${month.bottom}`);
+  assert.equal(month.rows.length, 1, `every week is as tall as the others: ${month.rows}`);
   await shot("calendar");
+  await view.locator("#calendar-chart .cal-day.today").click();
+  await view.locator("#day-panel:not([hidden])").waitFor();
+  await page.waitForTimeout(200);
+  const picked = await view.locator("html").evaluate(() => {
+    const panel = document.getElementById("day-panel").getBoundingClientRect(), app = document.getElementById("app").getBoundingClientRect();
+    return { top: panel.top, bottom: app.bottom, totals: getComputedStyle(document.getElementById("cal-sum")).display };
+  });
+  assert.ok(picked.top < picked.bottom - 60, `a picked day's list shows in the chat, not under the fold: ${picked.top} in ${picked.bottom}`);
+  assert.equal(picked.totals, "none", "the list takes the place of the month's totals");
+  await shot("calendar-day");
+  await view.locator("#day-panel button", { hasText: "Close" }).click();
+  await view.locator("#day-panel[hidden]").waitFor({ state: "attached" });
 
   // a save says where saving happens, and nothing is sent anywhere
   await view.locator('#tabs [data-tab="subs"]').click();

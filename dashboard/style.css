@@ -270,7 +270,7 @@ main[aria-busy="true"] { opacity: 0.6; }
 .cal-day { min-height: 96px; border: 1px solid var(--border); border-radius: 8px; padding: 5px 6px; font-size: 11.5px;
   display: flex; flex-direction: column; gap: 2px; background: var(--surface-1); min-width: 0; }
 .cal-day.out { opacity: 0.35; }
-.cal-day.today { box-shadow: inset 0 0 0 2px var(--series-1); }
+.cal-day.today { box-shadow: inset 0 0 0 2px var(--series-1); margin: 0; }   /* not the margin of the Today list (.today) */
 .cal-day.short { box-shadow: inset 0 0 0 2px var(--critical); }
 .cal-day .dnum { font-weight: 650; font-size: 12px; display: flex; justify-content: space-between; gap: 4px; align-items: baseline; }
 .cal-day .dnum .m { color: var(--text-secondary); font-weight: 600; }
@@ -502,7 +502,7 @@ button.cal-day:hover { background: var(--wash); }
 .howto-links { display: flex; gap: 8px; flex-wrap: wrap; }
 .more-list { margin-top: 14px; border-top: 1px solid var(--grid); padding-top: 10px; }
 .more-list > summary { cursor: pointer; font-weight: 650; font-size: 13.5px; color: var(--text-secondary); margin-bottom: 6px; }
-@media (max-width: 760px) { .day-panel li { grid-template-columns: 1fr auto; } .ctl { grid-column: 1 / -1; } }
+@media (max-width: 760px) { .day-panel li { grid-template-columns: 1fr auto; } .ctl { grid-column: 1 / -1; } .ctl:empty { display: none; } }
 
 /* ===== bank connection ===== */
 .bank-card { margin: 0; }

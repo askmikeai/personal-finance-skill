@@ -213,6 +213,17 @@ button.cal-day:hover { background: var(--wash-strong); }
 .chat-note { position: absolute; left: 12px; right: 12px; z-index: 30; margin: 0; padding: 11px 14px; border-radius: var(--r-tile);
   background: var(--text-primary); color: var(--surface-1); font-size: 13.5px; line-height: 1.4; box-shadow: var(--shadow); }
 
+/* the month as a part of its own in the chat: the notes under it go (Full view has them), and a day that was picked
+   shows its list above the month, in place of the month's totals and key, instead of under it, out of sight */
+:root[data-capped] #calendar-section:not([hidden]) { display: flex; flex-direction: column; margin-bottom: 0; }
+:root[data-capped] #calendar-section > .cal-head { order: 0; }
+:root[data-capped] #calendar-section > #day-panel { order: 1; margin: 0 0 10px; }
+:root[data-capped] #calendar-section > .cal-legend { order: 2; }
+:root[data-capped] #calendar-section > .calendar { order: 3; }
+:root[data-capped] #calendar-section > .fineprint { display: none; }
+:root[data-capped] #calendar-section:has(> #day-panel:not([hidden])) .cal-sum,
+:root[data-capped] #calendar-section:has(> #day-panel:not([hidden])) > .cal-legend { display: none; }
+
 /* ---------- a touch screen: room for a finger (the tabs 44px, like a phone's own tab bars; pills and buttons 36px) */
 :root[data-touch] .top .tabs button { min-height: 44px; }
 :root[data-touch] .chat-parts button, :root[data-touch] .viz-root .btn, :root[data-touch] .viz-root .chip,
@@ -234,14 +245,20 @@ button.cal-day:hover { background: var(--wash-strong); }
   .agenda .items { grid-column: 1 / -1; grid-row: 2; gap: 2px 12px; }
   .agenda .risk-tag { grid-column: 2; grid-row: 1; justify-self: end; }
 
-  /* the month on a phone: the day, a dot for each thing that day, and where the balance ends up.
-     Tap a day for what's in it (the list under the month). */
-  .cal-legend { gap: 4px 12px; }
+  /* the month on a phone: the day, a dot for each thing that day, and where the balance ends up, in a month
+     short enough to fit a chat. Tap a day for what's in it. */
+  .cal-head { gap: 6px; margin-bottom: 6px; }
+  .cal-sum { font-size: 13px; gap: 2px 12px; }
+  .cal-legend { font-size: 12px; gap: 2px 12px; margin-bottom: 8px; line-height: 1.4; }
+  .cal-legend span::before { width: 7px; height: 7px; margin-right: 5px; }
+  .cal-legend .k-bal::before { content: "$"; width: auto; height: auto; border-radius: 0; background: none; color: var(--muted);
+    font-weight: var(--heading); margin-right: 4px; }                       /* each day's balance is a plain figure here, not a dot */
   .calendar { gap: 3px; }
-  button.cal-day { min-height: 58px; padding: 5px 3px 4px; gap: 3px 2px; border-radius: 8px; text-align: center;
+  .cal-dow { padding: 0; line-height: 16px; }
+  button.cal-day { min-height: 48px; padding: 4px 2px 3px; gap: 2px; border-radius: 8px; text-align: center;
     flex-flow: row wrap; justify-content: center; align-content: space-between; }
   .cal-day .dnum, .cal-day .cal-bal { flex: 0 0 100%; }
-  .cal-day .dnum { justify-content: center; font-size: 12.5px; }
+  .cal-day .dnum { justify-content: center; font-size: 12.5px; line-height: 16px; }
   .cal-day .dnum .risk-tag { display: none; }
   .cal-line { flex: none; display: block; width: 6px; height: 6px; border-radius: 50%; font-size: 0; line-height: 0; padding: 0;
     background: var(--text-secondary); }
@@ -251,7 +268,7 @@ button.cal-day:hover { background: var(--wash-strong); }
   .cal-line.warn { background: var(--critical); }
   .cal-line.warn::before { content: none; }
   .cal-more { display: none; }
-  .cal-bal { margin-top: 0; padding-top: 0; justify-content: center; font-size: 10.5px; gap: 0; color: var(--muted); }
+  .cal-bal { margin-top: 0; padding-top: 0; justify-content: center; font-size: 10.5px; line-height: 13px; gap: 0; color: var(--muted); }
   .cal-bal .dot { display: none; }
   .cal-bal.tight { color: var(--text-primary); }
   .cal-bal.neg { color: var(--critical); }
