@@ -224,6 +224,11 @@ CARD_PAYMENT_IN = re.compile(
 OWN_TRANSFER = re.compile(
     r"ONLINE TRANSFER|TRANSFER (TO|FROM)|\bXFER\b|FID BKG SVC|FIDELITY|MONEYLINE|\bFBS\b|TO SAVINGS|FROM SAVINGS|"
     r"TO CHECKING|FROM CHECKING|INTERNAL TRANSFER|RECURRING TRANSFER|WIRE TRANS|CREDIT BALANCE REFUND|SAVE AS YOU GO|LAST STATEMENT BAL FROM ACCT", re.I)
+# Money a bank account sends to Cash App ("MONEY TRANSFER AUTHORIZED ON 11/03 CASH APP*JORDAN L": the name is whose Cash
+# App it went to, usually your own), and Cash App's own line when that money arrives ("Add Cash Deposits"). Both are
+# moves of your own money. Where Cash App's activity is here too, what the money paid for shows up there as spending.
+TO_CASH_APP = re.compile(r"\bCASH ?APP ?\*", re.I)
+ADD_CASH = re.compile(r"^ADD CASH\b", re.I)
 CARD_FEE_REVERSAL = re.compile(r"FEE|INTEREST", re.I)
 
 # Category names banks put in their own exports.
@@ -355,6 +360,11 @@ def _classify(description: str, amount_cents: int, account_id: str, account_type
         return "Card payment", "card-payment", "Card Payment", "transfer"
     if account_type != "credit" and amount_cents < 0 and CARD_PAYMENT_OUT.search(text):
         return "Card payment", "card-payment", "Card Payment", "transfer"
+    # The key stays the payee's own ("cash-app-jordan-l"): it is how a bank sync knows a CSV's line is the same one.
+    if account_type != "credit" and amount_cents < 0 and TO_CASH_APP.search(text):
+        return "To your Cash App", key, "Transfer", "transfer"
+    if account_type != "credit" and amount_cents > 0 and ADD_CASH.match(text):
+        return "Added from your bank", key, "Transfer", "transfer"
     if OWN_TRANSFER.search(text):
         return "Transfer", "transfer", "Transfer", "transfer"
     if bank_type and bank_type.lower() == "interest":

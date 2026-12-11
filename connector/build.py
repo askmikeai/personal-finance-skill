@@ -6,6 +6,8 @@
 It writes dist/connector/ (or --out):
 
     finlib/            the parts of the program the connector loads, as they are in this checkout
+    dashboard/         the dashboard's page files, which the connector puts together into the screens Claude shows
+                       under an answer (finlib/screens_page.py)
     api/index.py       the one entry file: every request goes to finlib.connector
     vercel.json        sends every address to that file and sets how long a request may run (the settings Vercel
                        reads; other hosts ignore it)
@@ -13,10 +15,10 @@ It writes dist/connector/ (or --out):
     build.json         who runs this copy, its address, and the commit it was built from. The setup page shows them.
 
 People are told which version of the public code a copy runs, so a copy is built from exactly one commit: with a file
-in finlib/ or connector/ changed or added, nothing is built. --allow-changed builds anyway, for trying something
+in finlib/, dashboard/ or connector/ changed or added, nothing is built. --allow-changed builds anyway, for trying something
 out, and the setup page then says the copy is not the public code.
 
-A build into a folder that holds an earlier build replaces those five things and leaves anything else there alone,
+A build into a folder that holds an earlier build replaces those six things and leaves anything else there alone,
 such as the .vercel folder that ties it to a project at the host.
 
 Nothing in the folder is a secret: the connector holds no key of its own. To put it online with Vercel:
@@ -60,7 +62,8 @@ HOST_SETTINGS = {"$schema": "https://openapi.vercel.sh/vercel.json",
                  "rewrites": [{"source": "/(.*)", "destination": "/api/index"}],
                  "functions": {"api/index.py": {"maxDuration": 300}}}
 ROBOTS = "User-agent: *\nDisallow: /\n"
-WRITTEN = ("finlib", "api", "public", "vercel.json", "build.json")     # what a build writes, and all a rebuild removes
+WRITTEN = ("finlib", "dashboard", "api", "public", "vercel.json", "build.json")   # what a build writes, and all a rebuild removes
+PAGE_FILES = ("index.html", "style.css", "chat.css", "charts.js", "app.js", "chat.js")   # what screens_page.py puts together
 
 
 def _git(*args: str) -> str:
@@ -76,7 +79,7 @@ def commit() -> str:
     head = _git("rev-parse", "HEAD")
     if not re.fullmatch(r"[0-9a-f]{40,64}", head):
         return ""
-    return head + ("-changed" if _git("status", "--porcelain", "--untracked-files=all", "--", "finlib", "connector") else "")
+    return head + ("-changed" if _git("status", "--porcelain", "--untracked-files=all", "--", "finlib", "dashboard", "connector") else "")
 
 
 def needed() -> list[str]:
@@ -123,6 +126,9 @@ def build(out: Path, address: str, runs: str, repo: str = REPO, built_from: str 
         source = ROOT / "finlib" / f"{name}.py"
         if source.is_file():
             shutil.copyfile(source, out / "finlib" / source.name)
+    (out / "dashboard").mkdir()
+    for name in PAGE_FILES:
+        shutil.copyfile(ROOT / "dashboard" / name, out / "dashboard" / name)
     (out / "api").mkdir()
     (out / "api" / "index.py").write_text(ENTRY, encoding="utf-8", newline="\n")
     (out / "public").mkdir()
@@ -146,7 +152,7 @@ def main() -> None:
     if not args.allow_changed and (not here or here.endswith("-changed")):
         sys.exit("Nothing was built. A copy is built from exactly one commit, because its setup page tells people which "
                  "version of the public code it runs. This checkout is "
-                 + (f"{here[:12]} with a file in finlib/ or connector/ changed or added" if here else "not a git checkout")
+                 + (f"{here[:12]} with a file in finlib/, dashboard/ or connector/ changed or added" if here else "not a git checkout")
                  + ". Commit the changes, or add --allow-changed to try something out: the page then says the copy is "
                  "not the public code.")
     try:

@@ -35,6 +35,28 @@ def _pct(values: list[int], p: float) -> int:
     return round(v[lo] + (v[hi] - v[lo]) * (k - lo))
 
 
+def _paired(moves: list[dict]) -> set[int]:
+    """The moves that found their other half: the same amount going the other way in another of your accounts within
+    two days. Each line is someone's other half once at most, nearest days first and, on the same day, lines of the
+    same kind first (a card payment with the card's "payment received"), so a payment to a card cannot also vouch for
+    a transfer of the same amount to someone else. Returns id() of each paired line."""
+    by_amount: dict[int, list[dict]] = defaultdict(list)
+    for t in moves:
+        if t["amount_cents"]:
+            by_amount[abs(t["amount_cents"])].append(t)
+    paired: set[int] = set()
+    for lines in by_amount.values():
+        outs = [t for t in lines if t["amount_cents"] < 0]
+        ins = [t for t in lines if t["amount_cents"] > 0]
+        options = sorted((abs((_d(o["date"]) - _d(i["date"])).days), o["category"] != i["category"], n, k, o, i)
+                         for n, o in enumerate(outs) for k, i in enumerate(ins)
+                         if o["account_id"] != i["account_id"] and abs((_d(o["date"]) - _d(i["date"])).days) <= 2)
+        for _days, _other_kind, _n, _k, o, i in options:
+            if id(o) not in paired and id(i) not in paired:
+                paired.update((id(o), id(i)))
+    return paired
+
+
 def classify(txns: list[dict], accounts: dict[str, dict], streams: list[dict], own_last4: dict[str, str],
              payroll: str | None) -> list[tuple[dict, str]]:
     """Sort bank-account transactions into: 'out' and 'in' (everyday money with no schedule),
@@ -42,18 +64,16 @@ def classify(txns: list[dict], accounts: dict[str, dict], streams: list[dict], o
     between your own accounts). Returns (transaction, kind) for the ones that count."""
     bank = {a for a, row in accounts.items() if row.get("type") == "bank"}
     scheduled = {(c["account_id"], c["date"], -c["amount_cents"]) for s in streams for c in s["charges"]}
-    moves = [t for t in txns if t["account_id"] in bank and t["kind"] in ("transfer", "investing")]
-    by_amount: dict[int, list[dict]] = defaultdict(list)
-    for t in moves:
-        by_amount[t["amount_cents"]].append(t)
+    paired = _paired([t for t in txns if accounts.get(t["account_id"], {}).get("type") in ("bank", "credit")
+                      and t["kind"] in ("transfer", "investing")])
 
     def internal(t: dict) -> bool:
         m = _MASKED.search(t.get("description") or "")
-        if m:                                           # the bank names the other account: yours, or not
-            return accounts.get(own_last4.get(m.group(1), ""), {}).get("type") in ("bank", "credit")
-        # no account number in the text: the same amount going the other way in another of your bank accounts within two days
-        return any(o["account_id"] != t["account_id"] and abs((_d(o["date"]) - _d(t["date"])).days) <= 2
-                   for o in by_amount.get(-t["amount_cents"], ()))
+        if m and m.group(1) in own_last4:               # the bank names the other account, and it is one you listed
+            return accounts.get(own_last4[m.group(1)], {}).get("type") in ("bank", "credit")
+        # otherwise (no account number, or one nobody said is yours, as when SimpleFIN set the accounts up):
+        # its other half, going the other way in another of your bank or card accounts within two days
+        return id(t) in paired
 
     out = []
     for t in txns:

@@ -232,6 +232,12 @@ def _clean(text, limit: int = 300) -> str:
     return re.sub(r"[\x00-\x1f\x7f]+", " ", str(text or "")).strip()[:limit]
 
 
+def _name(text, limit: int) -> str:
+    """A bank's or an account's name as people read it. A feed can arrive with "\ufffd" where a character such as (R)
+    was lost on the way (Wells Fargo's "Way2Save\ufffd\ufffd Savings"). That mark stands for nothing, so it goes."""
+    return " ".join(_clean(str(text or "").replace("\ufffd", ""), limit * 2).split())[:limit]
+
+
 def _cents(text) -> int | None:
     try:
         value = Decimal(str(text))
@@ -290,8 +296,8 @@ def normalize(payload: dict) -> tuple[list[dict], list[dict]]:
                 ["v2", str(a["conn_id"]), str(a["id"])] if a.get("conn_id") else
                 ["v1", str(org.get("domain") or org.get("sfin-url") or org.get("id") or org.get("name") or "legacy"), str(a["id"])],
                 separators=(",", ":")),
-            "org": _clean(org.get("name") or conn.get("org_name") or conn.get("name") or org.get("domain") or conn.get("org_url"), 80),
-            "name": _clean(a.get("name"), 120),
+            "org": _name(org.get("name") or conn.get("org_name") or conn.get("name") or org.get("domain") or conn.get("org_url"), 80),
+            "name": _name(a.get("name"), 120),
             "currency": _clean(a.get("currency"), 12),
             "balance_cents": _cents(a.get("balance")),
             "available_cents": _cents(a.get("available-balance")),

@@ -270,7 +270,7 @@ main[aria-busy="true"] { opacity: 0.6; }
 .cal-day { min-height: 96px; border: 1px solid var(--border); border-radius: 8px; padding: 5px 6px; font-size: 11.5px;
   display: flex; flex-direction: column; gap: 2px; background: var(--surface-1); min-width: 0; }
 .cal-day.out { opacity: 0.35; }
-.cal-day.today { box-shadow: inset 0 0 0 2px var(--series-1); }
+.cal-day.today { box-shadow: inset 0 0 0 2px var(--series-1); margin: 0; }   /* not the margin of the Today list (.today) */
 .cal-day.short { box-shadow: inset 0 0 0 2px var(--critical); }
 .cal-day .dnum { font-weight: 650; font-size: 12px; display: flex; justify-content: space-between; gap: 4px; align-items: baseline; }
 .cal-day .dnum .m { color: var(--text-secondary); font-weight: 600; }
@@ -502,7 +502,7 @@ button.cal-day:hover { background: var(--wash); }
 .howto-links { display: flex; gap: 8px; flex-wrap: wrap; }
 .more-list { margin-top: 14px; border-top: 1px solid var(--grid); padding-top: 10px; }
 .more-list > summary { cursor: pointer; font-weight: 650; font-size: 13.5px; color: var(--text-secondary); margin-bottom: 6px; }
-@media (max-width: 760px) { .day-panel li { grid-template-columns: 1fr auto; } .ctl { grid-column: 1 / -1; } }
+@media (max-width: 760px) { .day-panel li { grid-template-columns: 1fr auto; } .ctl { grid-column: 1 / -1; } .ctl:empty { display: none; } }
 
 /* ===== bank connection ===== */
 .bank-card { margin: 0; }
@@ -646,3 +646,70 @@ img.brand-icon { background: #ffffff; padding: 5px; }
 .habit-amount { font-size: 36px; font-weight: 650; letter-spacing: -0.02em; line-height: 1.05; font-variant-numeric: tabular-nums; }
 .habit-unit { font-size: 16px; color: var(--text-secondary); margin-left: -4px; }
 .habit-chart { margin-top: 10px; }
+
+/* ---------- your cards: each credit card drawn as the card itself (issuer colors, no logos) */
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.wallet-group + .wallet-group { margin-top: 22px; }
+.wallet-group h3 { font-size: 12px; font-weight: 650; letter-spacing: 0.04em; text-transform: uppercase; color: var(--text-secondary);
+  margin: 0 0 10px; display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; }
+.wallet-group h3 span { text-transform: none; letter-spacing: 0; font-weight: 500; font-variant-numeric: tabular-nums; }
+.wallet-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(236px, 1fr)); gap: 20px 16px; align-items: start; }
+.pcard { container-type: inline-size; min-width: 0; }
+.pc-face {
+  position: relative; overflow: hidden; aspect-ratio: 1.586; border-radius: 4.5cqi; padding: 6.5cqi 7cqi 6cqi;
+  display: flex; flex-direction: column; color: #ffffff; background: var(--skin);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.20), 0 10px 22px -12px rgba(0, 0, 0, 0.55);
+  font-variant-numeric: tabular-nums;
+}
+/* light across the plastic, and a band of the issuer's second color along the bottom */
+.pc-face::before { content: ""; position: absolute; inset: 0; pointer-events: none;
+  background: linear-gradient(118deg, rgba(255, 255, 255, 0.17) 0%, rgba(255, 255, 255, 0) 40%),
+              radial-gradient(120% 90% at 100% 0%, rgba(255, 255, 255, 0.10), transparent 55%); }
+.pc-face::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 1.6cqi; background: var(--accent, transparent); }
+.pc-face > * { position: relative; }
+.pc-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }
+.pc-brand { display: flex; flex-direction: column; line-height: 1.15; min-width: 0; }
+.pc-brand strong { font-size: clamp(12px, 5.4cqi, 16px); font-weight: 700; letter-spacing: 0.01em; }
+.pc-brand span { font-size: clamp(10.5px, 4.2cqi, 13px); opacity: 0.85; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pc-tag { flex: none; font-size: clamp(9.5px, 3.6cqi, 11px); font-weight: 700; letter-spacing: 0.05em; text-transform: uppercase;
+  padding: 2px 7px; border-radius: 999px; border: 1px solid color-mix(in srgb, currentColor 45%, transparent);
+  background: color-mix(in srgb, currentColor 14%, transparent); }
+.pc-chip { display: block; width: 13cqi; height: 9.5cqi; border-radius: 1.8cqi; margin-top: 4.5cqi;
+  background:
+    linear-gradient(90deg, transparent 31%, rgba(60, 40, 0, 0.28) 31% 34%, transparent 34% 66%, rgba(60, 40, 0, 0.28) 66% 69%, transparent 69%),
+    linear-gradient(0deg, transparent 46%, rgba(60, 40, 0, 0.28) 46% 54%, transparent 54%),
+    linear-gradient(135deg, #f0d896, #c19a48 60%, #e2c47a);
+  box-shadow: inset 0 0 0 1px rgba(60, 40, 0, 0.25); }
+.pc-row { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+.pc-keys { margin-top: auto; font-size: clamp(9px, 3.4cqi, 10.5px); font-weight: 650; letter-spacing: 0.07em; text-transform: uppercase; opacity: 0.8; }
+.pc-vals { line-height: 1.1; }
+.pc-bal { font-size: clamp(18px, 8.4cqi, 26px); font-weight: 700; letter-spacing: -0.01em; }
+.pc-min { font-size: clamp(14px, 6cqi, 19px); font-weight: 700; text-align: right; }
+.pc-min.words { font-size: clamp(12px, 4.8cqi, 15px); }
+.pc-bottom { margin-top: 1.8cqi; font-size: clamp(10.5px, 4cqi, 12.5px); opacity: 0.9; }
+.pc-num { letter-spacing: 0.08em; }
+.skin-spark   { --skin: linear-gradient(135deg, #43464c 0%, #1c1d20 72%); --accent: #c8202f; }
+.skin-capone  { --skin: linear-gradient(135deg, #154d78 0%, #0a2b45 78%); --accent: #c8202f; }
+.skin-venture { --skin: linear-gradient(135deg, #28406b 0%, #121d36 76%); --accent: #c8202f; }
+.skin-silver  { --skin: linear-gradient(135deg, #eef0f2 0%, #c9ced4 58%, #b3bac2 100%); color: #16181b; }
+.skin-wf      { --skin: linear-gradient(135deg, #bd1a2b 0%, #730c19 80%); --accent: #f5c842; }
+.skin-amazon  { --skin: linear-gradient(135deg, #2c3b4e 0%, #121921 76%); --accent: #1aa6d9; }
+.skin-apple   { --skin: linear-gradient(135deg, #ffffff 0%, #ececf0 60%, #dcdce1 100%); color: #1d1d1f; }
+.skin-pnc     { --skin: linear-gradient(135deg, #4b5b66 0%, #26313a 80%); --accent: #ef7622; }
+.skin-bofa    { --skin: linear-gradient(135deg, #123a94 0%, #061f5a 80%); --accent: #dc1f3a; }
+.skin-plain   { --skin: linear-gradient(135deg, #4a4c52 0%, #232428 80%); }
+.skin-silver, .skin-apple { box-shadow: 0 1px 2px rgba(0, 0, 0, 0.16), 0 10px 22px -12px rgba(0, 0, 0, 0.40), inset 0 0 0 1px rgba(0, 0, 0, 0.06); }
+.pc-info { display: grid; gap: 3px; padding: 10px 2px 0; font-size: 12.5px; color: var(--text-secondary); }
+.pc-info p { margin: 0; }
+.pc-use { display: flex; align-items: center; gap: 8px; }
+.pc-meter { flex: none; width: 56px; height: 6px; border-radius: 3px; background: var(--grid); overflow: hidden; }
+.pc-meter > span { display: block; height: 100%; border-radius: 3px; background: var(--series-1); }
+.pc-meter.hot > span { background: var(--critical); }
+.pc-note { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.pc-flags .badge { margin-top: 2px; }
+/* on a phone each group is one row you swipe through, like a wallet, instead of eight cards stacked */
+@media (max-width: 560px) {
+  .wallet-grid { grid-template-columns: none; grid-auto-flow: column; grid-auto-columns: 86%; overflow-x: auto;
+    scroll-snap-type: x mandatory; padding: 2px 2px 14px; overscroll-behavior-x: contain; }
+  .pcard { scroll-snap-align: start; }
+}

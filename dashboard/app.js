@@ -181,8 +181,12 @@
   }
 
   function setTab(t) {
+    // in a Claude chat (chat.js) there is no Settings: it saves to the computer
+    if (t === "settings" && window.MoneyCheckChat) return window.MoneyCheckChat.onComputer("Settings are");
     state.tab = t;
-    if (location.hash !== "#" + t) history.replaceState(null, "", "#" + t);
+    try {
+      if (location.hash !== "#" + t) history.replaceState(null, "", "#" + t);
+    } catch (e) { /* a page shown inside another, as in a chat, may not change its own address */ }
     applyTab();
     if (state.data && state.hasData) render();
     window.scrollTo(0, 0);
@@ -354,6 +358,7 @@
     renderAvailable();
     renderHabits();
     renderAccounts();
+    renderWallet();
   }
 
   // ---------- everyday spending: the habit, straight from the transactions, so spending less shows up by itself
@@ -435,7 +440,7 @@
     $("quad-sides").replaceChildren(
       el("span", {}, el("strong", { text: `Left side, E + S: ${whole(q.left_cents)} (${pct(q.left_share)}). ` }), "You work for the money. "),
       el("span", {}, el("strong", { text: `Right side, B + I: ${whole(q.right_cents)} (${pct(q.right_share)}). ` }), "A business or your money does the work. "),
-      q.unsorted.length ? el("span", { class: "muted", text: `${whole(q.unsorted_cents)} from ${plural(q.unsorted.length, "source")} isn't sorted yet, so it's in neither.` }) : null);
+      q.unsorted.length ? el("span", { class: "muted", text: `${whole(q.unsorted_cents)} from ${plural(q.unsorted.length, "source")} isn't sorted yet, so it's in neither.` }) : "");
 
     const rows = [...q.unsorted, ...q.quadrants.flatMap(x => x.sources), ...q.not_income];
     const shown = state.quadAll ? rows : rows.slice(0, Math.max(8, q.unsorted.length > 8 ? 8 : q.unsorted.length + 4));
@@ -663,6 +668,97 @@
     $("accts-source").replaceChildren(
       el("span", { text: (bal.source === "SimpleFIN" ? "From your banks through SimpleFIN. " : `You typed these in on ${fmtDate(bal.as_of)}. `) + pendingNote(bal) }),
       el("button", { class: "linklike", text: "Settings", attrs: { type: "button" }, on: { click: () => setTab("settings") } }));
+  }
+
+  // ---------- credit cards drawn as cards: what each owes and its minimum, the soonest due first
+  // each issuer's own colors, without its logo: the first of these words found in the card's bank, name or nickname
+  const SKINS = [["spark", "spark"], ["venture", "venture"], ["quicksilver", "silver"], ["amazon", "amazon"], ["apple", "apple"],
+    ["wells fargo", "wf"], ["pnc", "pnc"], ["bank of america", "bofa"], ["capital one", "capone"]];
+  function cardLook(c) {
+    const acct = state.data.accounts.find(a => a.id === c.account_id) || {}, inst = acct.institution || "";
+    const words = `${inst} ${c.name} ${nickname(c.account_id)}`.toLowerCase();
+    const skin = (SKINS.find(([k]) => words.includes(k)) || ["", "plain"])[1];
+    const issuer = words.includes("amazon") ? "Amazon" : inst === "Apple" ? "Apple Card" : inst || cap(nickname(c.account_id));
+    let product = c.name.replace(/\(.*?\)/g, "").replace(/\.\.\.\s*\d{4}/g, "");
+    for (const w of [inst, "Amazon", "Apple"]) if (w) product = product.replace(w, "");
+    return { skin, issuer, product: product.replace(/\bcard\b/i, "").replace(/\s+/g, " ").trim() };
+  }
+  // the minimum as the card would show it: an amount and its date, "Paid" once this cycle's is met, or "Not out yet"
+  function minimumState(c, today) {
+    if (c.balance_cents <= 0) return { value: "—", when: "Nothing owed" };
+    if (c.terms_unknown) return { value: "Not sent", when: "by your bank" };   // bank sync sends what is owed, not the minimum
+    if (c.minimum_paid) return { value: "Paid", when: c.due_date ? `for ${shortDate(c.due_date)}` : "" };
+    if (c.minimum_cents > 0) return { value: money(c.minimum_cents), when: c.due_date ? `${c.due_date < today ? "was due" : "due"} ${shortDate(c.due_date)}` : "" };
+    if (c.due_date && c.due_date < today)   // the bank shows $0 due: this cycle's minimum is met
+      return { value: "Paid", when: c.next_statement_date ? `next statement ${shortDate(c.next_statement_date)}` : `for ${shortDate(c.due_date)}` };
+    return { value: "Not out yet", when: c.due_date ? `due ${shortDate(c.due_date)}` : "" };
+  }
+  // an autopay date that has gone by comes around again a month later
+  function nextMonthly(iso, today) {
+    if (!iso) return null;
+    const d0 = parseDate(iso);
+    for (let i = 0; i < 36; i++) {
+      const d = new Date(d0.getFullYear(), d0.getMonth() + i, Math.min(d0.getDate(), new Date(d0.getFullYear(), d0.getMonth() + i + 1, 0).getDate()));
+      if (isoDay(d) >= today) return isoDay(d);
+    }
+    return iso;
+  }
+  function autopayText(c, today) {
+    if (c.terms_unknown) return "Its due date, minimum and autopay aren't sent by your bank.";
+    if (c.autopay_cents == null) return "No autopay set up";
+    const next = nextMonthly(c.autopay_date, today);
+    const tail = (next ? ` on ${shortDate(next)}` : "") + (c.pay_from ? ` from ${nickname(c.pay_from)}` : "");
+    return c.autopay_cents === 0 ? `Autopay pays the statement balance${tail}` : `Autopay ${money(c.autopay_cents)}${tail}`;
+  }
+  function plasticCard(c, today) {
+    const look = cardLook(c), min = minimumState(c, today), tag = c.business ? "Business" : "";
+    const face = el("div", { class: `pc-face skin-${look.skin}` },
+      el("div", { class: "pc-top" },
+        el("span", { class: "pc-brand" }, el("strong", { text: look.issuer }), look.product ? el("span", { text: look.product }) : null),
+        tag ? el("span", { class: "pc-tag", text: tag }) : null),
+      el("span", { class: "pc-chip", attrs: { "aria-hidden": "true" } }),
+      el("div", { class: "pc-row pc-keys" }, el("span", { text: "Owed" }), el("span", { text: "Minimum" })),
+      el("div", { class: "pc-row pc-vals" }, el("span", { class: "pc-bal", text: money(c.balance_cents) }),
+        el("span", { class: "pc-min" + (/\d/.test(min.value) ? "" : " words"), text: min.value })),
+      el("div", { class: "pc-row pc-bottom" },
+        c.last4 ? el("span", { class: "pc-num" }, el("span", { attrs: { "aria-hidden": "true" }, text: "•••• " }), el("span", { class: "sr", text: "ending " }), c.last4)
+          : el("span"),
+        el("span", { text: min.when })));
+    const info = el("div", { class: "pc-info" });
+    if (c.limit_cents) {
+      const over = c.balance_cents - c.limit_cents, meter = el("span", { class: "pc-meter" + (c.utilization >= 0.9 ? " hot" : "") }, el("span"));
+      meter.firstChild.style.width = Math.max(0, Math.min(100, c.utilization * 100)).toFixed(1) + "%";
+      info.append(el("p", { class: "pc-use" }, meter, el("span", { class: over > 0 ? "neg" : "",
+        text: over > 0 ? `${money(over)} over its ${whole(c.limit_cents)} limit` : `${Math.round(c.utilization * 100)}% of its ${whole(c.limit_cents)} limit` })));
+    }
+    // no autopay: its badge below says so
+    if (c.autopay_cents != null || !c.flags.some(f => f.text === "No autopay")) info.append(el("p", { text: autopayText(c, today) }));
+    if (!c.minimum_cents && c.balance_cents > 0 && c.minimum_note)
+      info.append(el("p", { class: "pc-note", text: cap(c.minimum_note).replace(/([^.])$/, "$1."), title: c.minimum_note }));
+    const flags = c.flags.filter(f => !["Over the limit", "Nearly maxed out"].includes(f.text));   // the meter line says those
+    if (flags.length) info.append(el("div", { class: "pc-flags" }, ...flags.map(f => statusBadge(f.level, f.text))));
+    return el("div", { class: "pcard" }, face, info);
+  }
+
+  function renderWallet() {
+    const h = state.data.health, cards = h.cards || [], box = $("wallet-card");
+    box.hidden = !cards.length;
+    if (box.hidden) return;
+    const today = h.bills.from;
+    // what has to be paid soonest first, then the rest by what they owe
+    const nextDue = c => (c.balance_cents > 0 && c.minimum_cents > 0 && !c.minimum_paid && c.due_date) || (c.balance_cents > 0 ? "9998" : "9999");
+    const order = (a, b) => nextDue(a).localeCompare(nextDue(b)) || b.balance_cents - a.balance_cents;
+    const owing = cards.filter(c => c.balance_cents > 0), sum = list => list.reduce((s, c) => s + Math.max(0, c.balance_cents), 0);
+    const coming = owing.filter(c => c.minimum_cents > 0 && !c.minimum_paid && c.due_date && c.due_date >= today);
+    const notOut = owing.filter(c => !c.terms_unknown && !c.minimum_cents && !c.minimum_paid && c.due_date && c.due_date >= today);
+    const unknown = owing.filter(c => c.terms_unknown);
+    $("wallet-sub").textContent = `${whole(sum(owing))} owed on ${owing.length} card${owing.length === 1 ? "" : "s"}. ` +
+      (owing.length && unknown.length === owing.length ? "Your banks don't send due dates or minimums."
+        : (coming.length ? `Minimums coming up: ${money(coming.reduce((s, c) => s + c.minimum_cents, 0))}` : "No minimums due right now") +
+          (notOut.length === 1 ? `, plus the ${nickname(notOut[0].account_id)}'s once its statement is out.`
+            : notOut.length ? `, plus ${notOut.length} more once their statements are out.` : "."));
+    $("wallet").replaceChildren(el("section", { class: "wallet-group" },
+      el("div", { class: "wallet-grid" }, ...cards.slice().sort(order).map(c => plasticCard(c, today)))));
   }
 
   function renderAgenda() {
@@ -939,7 +1035,7 @@
       el("span", { class: "k-line", text: "Expected balance" }),
       el("span", { class: "k-band", text: "If spending runs heavy (4 stretches in 5 were lighter)" }),
       el("span", { class: "k-pay", text: "Payday" }),
-      days.some(d => d.low_cents < 0) ? el("span", { class: "k-zero", text: "Below $0" }) : null);
+      days.some(d => d.low_cents < 0) ? el("span", { class: "k-zero", text: "Below $0" }) : "");     // "", not null: the browser writes null out
 
     const DAYS = ["Mondays", "Tuesdays", "Wednesdays", "Thursdays", "Fridays", "Saturdays", "Sundays"];
     const peak = v.by_weekday.indexOf(Math.max(...v.by_weekday));
@@ -982,14 +1078,16 @@
     state.calProj = proj;
     const month = b.events.filter(e => { const d = parseDate(e.date); return d >= m0 && d < m1; });
     const sumOf = f => month.filter(f).reduce((s, e) => s + Math.abs(e.amount_cents), 0);
+    const narrow = window.innerWidth < 700;                    // a phone: the same totals and key in fewer words
     $("cal-sum").replaceChildren(
-      el("span", { class: "in", text: `+${whole(sumOf(e => e.kind === "pay"))} expected income` }),
-      el("span", { text: `−${whole(sumOf(e => e.affects_cash && e.amount_cents < 0 && e.kind !== "transfer"))} bills and card payments` }),
-      el("span", { class: "muted", text: `${whole(sumOf(e => e.kind === "charge"))} more charged to cards` }));
+      el("span", { class: "in", text: `+${whole(sumOf(e => e.kind === "pay"))} ${narrow ? "income" : "expected income"}` }),
+      el("span", { text: `−${whole(sumOf(e => e.affects_cash && e.amount_cents < 0 && e.kind !== "transfer"))} ${narrow ? "bills" : "bills and card payments"}` }),
+      el("span", { class: "muted", text: `${whole(sumOf(e => e.kind === "charge"))} ${narrow ? "on cards" : "more charged to cards"}` }));
     $("cal-legend").replaceChildren(
-      el("span", { class: "k-in", text: "Money coming in" }), el("span", { class: "k-out", text: "Bill or card payment (cash)" }),
-      el("span", { class: "k-card", text: "Charged to a card" }), el("span", { class: "k-risk", text: "Overdraft risk" }),
-      view ? el("span", { class: "k-bal", text: `Projected end-of-day balance (${projName(state.projAcct).toLowerCase()})` }) : null);
+      el("span", { class: "k-in", text: narrow ? "Coming in" : "Money coming in" }),
+      el("span", { class: "k-out", text: narrow ? "Paid from your bank" : "Bill or card payment (cash)" }),
+      el("span", { class: "k-card", text: narrow ? "On a card" : "Charged to a card" }), el("span", { class: "k-risk", text: "Overdraft risk" }),
+      view ? el("span", { class: "k-bal", text: narrow ? "Balance at day's end" : `Projected end-of-day balance (${projName(state.projAcct).toLowerCase()})` }) : "");
 
     const grid = $("calendar-chart");
     grid.replaceChildren(...["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].map(d => el("div", { class: "cal-dow", text: d })));
@@ -1049,7 +1147,7 @@
     panel.replaceChildren(
       el("div", { class: "day-head" },
         el("div", {}, el("h3", { text: parseDate(key).toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric" }) }),
-          evs.length ? el("p", { class: "muted small", text: `Coming in +${money(inSum)} · Going out −${money(outSum)}` }) : null),
+          evs.length ? el("p", { class: "muted small", text: `Coming in +${money(inSum)} · Going out −${money(outSum)}` }) : ""),
         el("button", { class: "ghost", text: "Close", attrs: { type: "button" }, on: { click: () => { panel.hidden = true; state.calDay = null; renderCalendar(); } } })),
       pd ? el("p", { class: "day-proj" }, el("strong", { text: `Projected end of day: ${signedWhole(pd.expected_cents)}` }),
         el("span", { class: "muted", text: ` · if spending runs heavy ${signedWhole(pd.low_cents)} · ${projName(state.projAcct).toLowerCase()}` +

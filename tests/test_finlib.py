@@ -92,6 +92,16 @@ class Categories(unittest.TestCase):
         out = classify("ZELLE TO JORDAN LEE ON 11/01 REF # PP0", -215000, "wf", "bank", overrides={"zelle-to-jordan-lee": "Rent"})
         self.assertEqual(out[2:], ("Rent", "spend"))
 
+    def test_money_sent_to_cash_app_and_cash_apps_line_for_it_are_moves(self):
+        """With no rules of the person's own, as when SimpleFIN set the accounts up."""
+        # the key keeps the payee: a bank sync uses it to know a CSV's line is the same one
+        self.assertEqual(classify("MONEY TRANSFER AUTHORIZED ON 11/03 CASH APP*JORDAN L 8774174551 CA", -4500, "chk", "bank"),
+                         ("To your Cash App", "cash-app-jordan-l", "Transfer", "transfer"))
+        self.assertEqual(classify("Add Cash Deposits", 4500, "cash", "bank"),
+                         ("Added from your bank", "add-cash-deposits", "Transfer", "transfer"))
+        self.assertEqual(classify("CASH APP*JORDAN L", -4500, "card", "credit")[3], "spend")   # a card paying is a purchase
+        self.assertEqual(classify("CASH APP*JORDAN L", 4500, "chk", "bank")[3], "income")      # money coming in is not this
+
 
 class EndToEnd(unittest.TestCase):
     @classmethod
@@ -453,6 +463,19 @@ class CounselingPrep(unittest.TestCase):
                         "Business card: ask if it can go in. No rate published. Ask.", "support.apple.com"):
             self.assertIn(present, mixed)
 
+    def test_a_balance_transfer_states_a_share_of_limits_only_when_the_limits_are_known(self):
+        card = self.card("card", 361000, 29.99, due_date=None, minimum_cents=0, autopay_cents=0)
+
+        def said(limits_cents):
+            h = {"bills": {"events": [], "shortfalls": []}, "cards": [card], "waste": [],
+                 "debt": {"total_cents": 361000, "limits_cents": limits_cents, "monthly_interest_cents": 9000}}
+            acts = actions.build(h, {"card": {"type": "credit", "name": "Card"}}, {}, {"accounts": {}}, [], {}, date(2026, 12, 2))
+            return next(a for a in acts if a["id"].startswith("refi:transfer:"))["why"]
+        self.assertIn("with your cards at 72% of their limits, approval", said(500000))
+        unknown = said(0)                       # bank sync sends no limits: no share of them, and not "40000000%"
+        self.assertNotIn("of their limits", unknown)
+        self.assertIn("Applying is a hard credit check, and approval or a big enough limit isn't certain.", unknown)
+
     def test_chosen_plan_puts_the_call_with_the_urgent_things(self):
         card = self.card("card", 4000000, 25.0, due_date=None, minimum_cents=0, autopay_cents=0)
         h = {"bills": {"events": [], "shortfalls": []}, "cards": [card], "waste": [],
@@ -663,6 +686,39 @@ class BalanceForecast(unittest.TestCase):
                      forecast.classify(txns, self.ACCOUNTS, streams, self.OWN, "Payroll"))
         self.assertEqual(got, [("2026-11-11", -30000, "out"), ("2026-11-12", 100000, "topup"), ("2026-11-13", -4000, "out"),
                                ("2026-11-16", 7500, "in"), ("2026-11-17", -6000, "out")])
+
+    def test_moves_between_your_own_accounts_pair_up_when_no_account_number_is_known(self):
+        """As when SimpleFIN set the accounts up: nobody listed the accounts' last four digits."""
+        t = self.txn
+        txns = [t("2026-11-09", -21500, kind="transfer", category="Transfer", description="ONLINE TRANSFER TO BUSINESS CHECKING XXXXXX2222 REF"),
+                t("2026-11-09", 21500, acct="biz", kind="transfer", category="Transfer", description="ONLINE TRANSFER FROM EVERYDAY CHECKING XXXXXX1111"),
+                t("2026-11-12", -80000, kind="transfer", category="Transfer", description="ONLINE TRANSFER REF TO PLATINUM CARD XXXXXXXXXXXX4444"),
+                t("2026-11-13", 80000, acct="card", kind="transfer", category="Card Payment", description="ONLINE PAYMENT THANK YOU"),
+                t("2026-11-11", -30000, kind="transfer", category="Transfer", description="ONLINE TRANSFER TO OTHER CORP CHECKING XXXXXX7777")]
+        got = [(x["date"], x["amount_cents"], kind) for x, kind in forecast.classify(txns, self.ACCOUNTS, [], {}, None)]
+        self.assertEqual(got, [("2026-11-11", -30000, "out")])           # only the money that left for someone else's account
+
+    def test_a_payment_to_a_card_is_the_other_half_of_one_line_only(self):
+        t = self.txn
+        txns = [t("2026-11-20", -50000, kind="transfer", category="Transfer", description="ONLINE TRANSFER TO J SMITH XXXXXX9999"),
+                t("2026-11-20", -50000, kind="transfer", category="Card Payment", description="CAPITAL ONE MOBILE PMT"),
+                t("2026-11-20", 50000, acct="card", kind="transfer", category="Card Payment", description="MOBILE PAYMENT THANK YOU")]
+        got = [(x["description"], kind) for x, kind in forecast.classify(txns, self.ACCOUNTS, [], {}, None)]
+        self.assertEqual(got, [("ONLINE TRANSFER TO J SMITH XXXXXX9999", "out")])
+
+    def test_money_moved_to_your_own_cash_app_is_counted_once(self):
+        accounts = {**self.ACCOUNTS, "cash": {"type": "bank"}}
+        rows = [("chk", "2026-11-03", -4500, "MONEY TRANSFER AUTHORIZED ON 11/03 CASH APP*JORDAN L"),
+                ("cash", "2026-11-03", 4500, "Add Cash Deposits"), ("cash", "2026-11-04", -4500, "SWEETGREEN P2P")]
+        txns = []
+        for acct, day, cents, text in rows:
+            merchant, _key, category, kind = classify(text, cents, acct, accounts[acct]["type"])
+            txns.append({"account_id": acct, "date": day, "amount_cents": cents, "kind": kind, "category": category,
+                         "merchant": merchant, "description": text})
+        got = [(x["account_id"], x["amount_cents"], kind) for x, kind in forecast.classify(txns, accounts, [], {}, None)]
+        self.assertEqual(got, [("cash", -4500, "out")])                   # what it paid for, once
+        bank_only = [x for x in txns if x["account_id"] == "chk"]        # without Cash App's own activity, the money left
+        self.assertEqual([kind for _x, kind in forecast.classify(bank_only, self.ACCOUNTS, [], {}, None)], ["out"])
 
     def test_typical_day_follows_the_weekday_and_one_off_deposits_are_not_counted(self):
         txns = self.mondays() + [self.txn("2026-10-13", 100000, kind="income", category="Income", merchant="Zelle")]

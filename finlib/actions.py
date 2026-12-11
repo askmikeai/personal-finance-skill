@@ -259,8 +259,10 @@ def build(h: dict, accounts: dict[str, dict], nick: dict[str, str], balances: di
                 to(f"price a 0% balance transfer for your {'two ' if len(top) == 2 else ''}highest-rate card{'s' if len(top) > 1 else ''}"),
                 f"Your {' and '.join(label(c['account_id']) for c in top)} owe {money(total)} at {min(c['apr'] for c in top):.2f}% to {max(c['apr'] for c in top):.2f}% "
                 f"and cost about {money(sum(c['monthly_interest_cents'] for c in top))} a month in interest. Cards with 0% for up to 21 months charge a 3-5% fee "
-                f"({money(round(total * 0.03))} to {money(round(total * 0.05))}). Applying is a hard credit check, and with your cards at "
-                f"{h['debt']['total_cents'] / max(1, h['debt']['limits_cents']):.0%} of their limits, approval or a big enough limit isn't certain.",
+                f"({money(round(total * 0.03))} to {money(round(total * 0.05))}). Applying is a hard credit check, and "
+                + (f"with your cards at {h['debt']['total_cents'] / h['debt']['limits_cents']:.0%} of their limits, "
+                   if h['debt']['limits_cents'] else "")       # no limits known: no share of them to state
+                + "approval or a big enough limit isn't certain.",
                 link={"label": "Open the comparison", "url": RESEARCH}, order=40)
         k401 = (balances.get("retirement") or {}).get("401k")      # optional, typed into config/balances.json by hand
         if isinstance(k401, (int, float)) and not isinstance(k401, bool) and k401 > 0:
