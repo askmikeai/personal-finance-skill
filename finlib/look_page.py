@@ -139,19 +139,22 @@ SAY_SIGN = "(in a chat, say so)"
 
 
 def body(look: dict, demo: bool = False, *, inline: bool = True, say_kind: str = SAY_KIND, say_sign: str = SAY_SIGN,
-         reword=None) -> str:
+         reword=None, head: bool = True) -> str:
     """Everything inside the page. The phone page shows this inside its own page, so it can say how to read a file
-    another way (say_kind, say_sign), change words meant for a command line (reword), and set bar widths itself."""
+    another way (say_kind, say_sign), change words meant for a command line (reword), set bar widths itself, and
+    put its own heading above (head=False)."""
     names = look["names"]
     r = look["range"]
+    synced = bool(look.get("synced"))    # filled by bank sync: the page speaks of accounts and history, not of files
     files = sum(len(a["files"]) for a in look["accounts"])
+    these = "this history" if synced else "these files"
     subs, bills, other = look["subscriptions"], look["bills"], look["other_regular"]
     sub_month = sum(s["per_month_cents"] for s in subs)
     bill_month = sum(s["per_month_cents"] for s in bills)
     n_months = len(look["full_months"])
 
-    head = ('<header><h1>A quick look at your money</h1>'
-            f'<p class="muted">{files} file{"s" * (files != 1)}, {look["transactions"]:,} transactions, '
+    top = ('<header><h1>A quick look at your money</h1>'
+            f'<p class="muted">{files} {"account" if synced else "file"}{"s" * (files != 1)}, {look["transactions"]:,} transactions, '
             f'{escape(_day(r["from"]))} to {escape(_day(r["to"]))}. Made {escape(_day(look["made"]))}.</p>'
             + ('<p class="demo">Demo: made-up files, not anyone\'s accounts</p>' if demo else "") + "</header>")
 
@@ -185,7 +188,7 @@ def body(look: dict, demo: bool = False, *, inline: bool = True, say_kind: str =
                 + ": the list below says why.</p></section>")
     else:
         hero = ('<section class="card hero"><p class="label">Subscriptions found</p><p class="figure">None</p>'
-                '<p class="muted">Nothing in these files repeats like a subscription. The notes below say why that can happen.</p></section>')
+                f'<p class="muted">Nothing in {these} repeats like a subscription. The notes below say why that can happen.</p></section>')
     tiles = []
     if bills:
         tiles.append(("Bills", _whole(bill_month), f"a month · {len(bills)} found"))
@@ -194,7 +197,7 @@ def body(look: dict, demo: bool = False, *, inline: bool = True, say_kind: str =
     if look["income_average_cents"] is not None:
         tiles.append(("Money in", _whole(look["income_average_cents"]), "a month · bank accounts, same months"))
     if look["fees_total_cents"]:
-        tiles.append(("Fees and interest", _whole(look["fees_total_cents"]), "in these files"))
+        tiles.append(("Fees and interest", _whole(look["fees_total_cents"]), f"in {these}"))
     tile_html = ('<div class="tiles">' + "".join(
         f'<div class="tile"><p class="label">{escape(a)}</p><p class="value">{escape(b)}</p><p class="note">{escape(c)}</p></div>'
         for a, b, c in tiles) + "</div>") if tiles else ""
@@ -235,7 +238,7 @@ def body(look: dict, demo: bool = False, *, inline: bool = True, say_kind: str =
     second = [f"<li>{escape(f['text'])}</li>" for f in look["flags"]]
     if look["fees"]:
         parts = ", ".join(f"{f['name']} {money(f['total_cents'])} ({times(f['count'])})" for f in look["fees"][:6])
-        second.append(f"<li>Fees and interest in these files: {money(look['fees_total_cents'])}. {escape(parts)}.</li>")
+        second.append(f"<li>Fees and interest in {these}: {money(look['fees_total_cents'])}. {escape(parts)}.</li>")
     # What may need doing comes before the long lists.
     flagged = (f'<section class="card"><h2>Worth a second look</h2><ul class="note-list">{"".join(second)}</ul></section>'
                if second else "")
@@ -257,17 +260,18 @@ def body(look: dict, demo: bool = False, *, inline: bool = True, say_kind: str =
                        f'<div class="sub"><span>Last charged {escape(_near(s["last_date"], made))}</span></div></li>'
                        for s in look["stopped"])
         sections += ('<section class="card"><h2>Stopped</h2><p class="muted small">No charge lately on these accounts. If you still use one, '
-                     f'it is being billed somewhere these files do not show.</p><ul class="rows">{rows}</ul></section>')
+                     f'it is being billed somewhere {"these accounts do" if synced else "these files do"} not show.</p>'
+                     f'<ul class="rows">{rows}</ul></section>')
 
     spending = ['<section class="card"><h2>Spending</h2>'
                 '<p class="muted small">Card payments, transfers between your own accounts and investing are left out.</p>']
     month_rows = [(_month(m["month"]), m["cents"], not m["full"]) for m in look["months"]]
     spending.append("<h3>By month</h3>" + _bars(month_rows, "", inline))
     if any(part for _, _, part in month_rows):
-        spending.append('<p class="key"><i></i>A month the files only partly cover</p>')
+        spending.append('<p class="key"><i></i>A month the ' + ("history only partly covers" if synced else "files only partly cover") + "</p>")
     divide = n_months or 1
     scope = (f"A month, on average ({_month(look['full_months'][0])} to {_month(look['full_months'][-1])})." if n_months
-             else "Everything in these files.")
+             else f"Everything in {these}.")
     if look["categories"]:
         keep = 9 if len(look["categories"]) == 9 else 8    # one leftover category keeps its name
         shown = look["categories"][:keep]
@@ -283,23 +287,30 @@ def body(look: dict, demo: bool = False, *, inline: bool = True, say_kind: str =
 
     accounts = "".join(
         f'<li><div class="line"><span class="name">{escape(a["name"])}</span><span class="amount">{a["rows"]:,} transactions</span></div>'
-        f'<div class="sub"><span>{escape(KIND_WORDS[a["kind"]])} · from {escape(a["files"][0])}'
-        + (f' and {len(a["files"]) - 1} more' if len(a["files"]) > 1 else "") + "</span></div>"
+        f'<div class="sub"><span>{escape(KIND_WORDS[a["kind"]])}'
+        + (" · from your bank" if synced else f' · from {escape(a["files"][0])}' + (f' and {len(a["files"]) - 1} more' if len(a["files"]) > 1 else ""))
+        + "</span></div>"
         f'<div class="sub"><span>Counted as spending {money(a["spent_cents"])}, money in {money(a["came_in_cents"])}, '
         f'payments, transfers or investing {money(a["moved_cents"])}</span></div>'
         + "".join(f'<div class="sub"><span>Matched as card payments: {escape(note)}</span></div>' for note in a["matched"]) + "</li>"
         for a in look["accounts"])
-    footer = ('<section class="card"><h2>What was read</h2><p class="muted small">Each file, and what it was taken to be.</p>'
+    if synced:
+        unseen = ("<li>Due dates and card interest rates are not read. So there is no \"available to spend\" figure, no bill "
+                  "calendar and no overdraft warning here. The full dashboard on a computer has those.</li>"
+                  "<li>Accounts that are not connected, and anything older than the history your banks gave.</li>")
+    else:
+        unseen = ("<li>Balances, due dates and card interest rates are not read, even where a file has them. So there is no "
+                  "\"available to spend\" figure, no bill calendar and no overdraft warning here. The full dashboard on a computer has those.</li>"
+                  "<li>Accounts whose files were not given.</li>")
+    footer = (f'<section class="card"><h2>What was read</h2><p class="muted small">Each {"account" if synced else "file"}, and what it was taken to be.</p>'
               f'<ul class="rows">{accounts}</ul></section>'
-              '<section class="card"><h2>What this look cannot see</h2><ul class="note-list">'
-              "<li>Balances, due dates and card interest rates are not read, even where a file has them. So there is no "
-              "\"available to spend\" figure, no bill calendar and no overdraft warning here. The full dashboard on a computer has those.</li>"
-              "<li>Accounts whose files were not given.</li></ul></section>"
-              "<footer><p>Nothing was cancelled, paid or changed. This page only reads the files it was given.</p>"
+              f'<section class="card"><h2>What this look cannot see</h2><ul class="note-list">{unseen}</ul></section>'
+              "<footer><p>Nothing was cancelled, paid or changed. This page only reads"
+              + ("." if synced else " the files it was given.") + "</p>"
               "<p>This is bookkeeping, not financial advice. Decisions about your money are yours.</p>"
               "<p>Made with personal-finance-skill.</p></footer>")
 
-    return head + hero + tile_html + caution_html + flagged + sections + "".join(spending) + footer
+    return (top if head else "") + hero + tile_html + caution_html + flagged + sections + "".join(spending) + footer
 
 
 def render(look: dict, demo: bool = False) -> str:

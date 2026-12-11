@@ -12,6 +12,12 @@ const MAX_TOTAL = 40_000_000;
 const MAX_FILES = 40;
 const BOOT_WAIT = 90_000;      // ms before saying the start is slow
 const SLOW_WORK = 15_000;      // ms of working before the page offers to stop
+const LOCK = "money-check-phone-page";   // the browser gives this to one open page of this site at a time
+const LOCK_TRIES = 4;          // a reload may find the page it replaces still letting go
+const LOCK_PAUSE = 250;        // ms between tries
+const LOCK_WAIT = 5_000;       // ms the browser has to answer about the lock before the page goes on without it
+const FAIL_WAIT = 10_000;      // ms the worker has to say what to show after an error of its own
+const BROKEN = "Something went wrong on this page. Reload the page and try again.";
 
 // A screen made here, for when Python cannot start and so cannot make one.
 function plain(title, paragraphs, { link = "", again = false } = {}) {
@@ -58,6 +64,14 @@ function didNotLoad() {
   plain("The page did not finish loading", ["Part of it did not arrive. Check your connection, then try again."], { again: true });
 }
 
+// The page is open in another tab of this browser. This one runs nothing, and takes no key, token or file.
+function alreadyOpen() {
+  plain("This page is already open in another tab",
+    ["It works in one tab at a time on this phone, so that two tabs cannot undo each other's changes.",
+      "Use the other tab. Or close it, then tap Try again here."],
+    { again: true });
+}
+
 // A screen arrived holding something no screen of this page uses (screen.mjs). None of it was shown.
 function stopped() {
   plain("The page stopped itself",
@@ -71,13 +85,17 @@ function stopped() {
 let worker = null;
 let ready = false;
 let working = false;
+let asking = false;    // true while an answer from SimpleFIN may be on its way. The worker says so (worker.mjs).
 let gaveUp = false;
+let letGo = null;      // ends this page's turn: called with the worker stopped, it lets another tab run the page
 let nextId = 1;
 let bootTimer = 0;
+let failing = false;   // true while the worker is asked what to show after an error of its own
 const pending = new Map();
 
 // How long things took on this visit, in ms, for the About screen. Kept in this page's memory only.
 const LOOKS = new Set(["demo", "look", "look_again"]);
+const COMMAND = /^[a-z_]{1,40}$/;
 let readyMs = null;    // from opening the page to the first screen being shown
 let lookMs = null;     // the last look, from the tap to its screen being shown
 
@@ -87,13 +105,40 @@ function giveUp(reason) {
   gaveUp = true;
   clearTimeout(bootTimer);
   if (worker) worker.terminate();
+  if (letGo) letGo();    // nothing runs here any more, so another tab may
   if (reason === "download") didNotLoad();
   else cannotRun();
 }
 
-function startWorker() {
+// After an error in the worker outside any answer, the worker is asked what to show. It saves first, and while a key
+// SimpleFIN just gave may be only in this page's memory, the program answers with the screen that hands it over
+// (worker.mjs, failed). If no answer comes, the plain words.
+function afterFailure() {
+  return new Promise((resolve) => {
+    const id = nextId++;
+    const timer = setTimeout(() => {
+      pending.delete(id);
+      resolve({ ok: false, error: BROKEN });
+    }, FAIL_WAIT);
+    pending.set(id, (out) => {
+      clearTimeout(timer);
+      resolve(out);
+    });
+    try {
+      worker.postMessage({ id, cmd: "page_failed", args: {} });
+    } catch {
+      clearTimeout(timer);
+      pending.delete(id);
+      resolve({ ok: false, error: BROKEN });
+    }
+  });
+}
+
+// keep: false when the page could not make sure it is the only open tab (begin). The worker then keeps nothing on
+// this phone on this visit (worker.mjs).
+function startWorker(keep) {
   // Started from a blob so the worker lives under this page's rules. See phone/worker.mjs.
-  const address = new URL("worker.mjs", import.meta.url).href;
+  const address = new URL(keep ? "worker.mjs" : "worker.mjs?keep=off", import.meta.url).href;
   const blob = URL.createObjectURL(new Blob([`await import(${JSON.stringify(address)});\n`], { type: "text/javascript" }));
   try {
     worker = new Worker(blob, { type: "module" });
@@ -111,8 +156,18 @@ function startWorker() {
       giveUp("browser");
       return;
     }
-    for (const done of pending.values()) done({ ok: false, error: "Something went wrong on this page. Reload the page and try again." });
+    const waiting = [...pending.values()];
     pending.clear();
+    if (!waiting.length) return;
+    if (failing) {
+      for (const done of waiting) done({ ok: false, error: BROKEN });
+      return;
+    }
+    failing = true;
+    afterFailure().then((out) => {
+      failing = false;
+      for (const done of waiting) done(out);
+    });
   };
   bootTimer = setTimeout(() => {
     const boot = document.getElementById("boot");
@@ -130,6 +185,13 @@ function onMessage(message) {
     run("start");
   } else if (message.event === "failed") {
     giveUp(message.reason);
+  } else if (message.event === "asking") {
+    // The command being worked on may send a request to SimpleFIN. Until its answer is here, the page does not
+    // offer to stop.
+    if (pending.has(message.id)) {
+      asking = true;
+      if (!busyStop.hidden) slow();
+    }
   } else if (pending.has(message.id)) {
     const done = pending.get(message.id);
     pending.delete(message.id);
@@ -149,18 +211,26 @@ function send(cmd, args, files) {
 
 let slowTimer = 0;
 
+// Python runs away from the screen, so the screen can still offer a way out of work that never finishes. Not while
+// an answer from SimpleFIN may be on its way. Stopping then throws the answer away, and the answer to a setup
+// token is a key that cannot be had a second time. That wait ends by itself: with the answer, or when the request
+// gives up (finlib/browser_http.py sets how long).
+function slow() {
+  if (asking) {
+    busyText.textContent = "Still waiting for SimpleFIN. Keep this page open: if you close or reload it now, the answer is lost.";
+    busyStop.hidden = true;
+    return;
+  }
+  busyText.textContent = "Still working. Large files take longer. If it never finishes, stop and start over.";
+  busyStop.hidden = false;
+}
+
 function setBusy(on, words = "") {
   busyBox.hidden = !on;
   busyText.textContent = words || "Working…";
-  // Python runs away from the screen, so the screen can still offer a way out of work that never finishes.
   clearTimeout(slowTimer);
   busyStop.hidden = true;
-  if (on) {
-    slowTimer = setTimeout(() => {
-      busyText.textContent = "Still working. Large files take longer. If it never finishes, stop and start over.";
-      busyStop.hidden = false;
-    }, SLOW_WORK);
-  }
+  if (on) slowTimer = setTimeout(slow, SLOW_WORK);
   screen.setAttribute("aria-busy", on ? "true" : "false");
   for (const control of screen.querySelectorAll("button, input, select")) control.disabled = on;
 }
@@ -224,13 +294,22 @@ async function run(cmd, args = {}, files = null, words = "") {
     out = await send(cmd, args, files);
   } finally {
     working = false;
+    asking = false;    // the answer is here
     setBusy(false);
   }
   if (!out.ok) return trouble(out.error);
   if (cmd === "start" && Array.isArray(out.links)) links = new Set(out.links.filter((address) => typeof address === "string"));
   if (!show(out)) return;
+  // The program put up another screen than the one asked for, because something failed: the screen that hands over
+  // a key SimpleFIN just gave (finlib/phone.py, _failed). Nothing that was to follow the asked-for screen follows.
+  if (out.failed) return;
   if (cmd === "start") readyMs = Math.round(performance.now());    // performance.now() counts from the page being opened
   else if (LOOKS.has(cmd)) lookMs = Math.round(performance.now() - began);
+  // The program can ask for one more step straight away: after a key arrives, the list of accounts.
+  const next = out.next;
+  if (next && typeof next.cmd === "string" && COMMAND.test(next.cmd)) {
+    await run(next.cmd, {}, null, typeof next.busy === "string" ? next.busy : "");
+  }
 }
 
 window.addEventListener("popstate", (event) => {
@@ -296,17 +375,131 @@ async function shareAddress(button) {
   setTimeout(() => { button.textContent = label; }, 2500);
 }
 
+// Copies the SimpleFIN key to the phone's clipboard, so its owner can put it in a password manager.
+// The key goes from the program to the clipboard and nowhere else. Only when the browser will not copy, and its owner
+// then asks to see it, is it put on the screen (cannotCopy).
+async function copyKey(button) {
+  if (working || !ready) return;
+  if (!navigator.clipboard) {
+    cannotCopy(button);
+    return;
+  }
+  working = true;
+  const label = button.textContent;
+  let answer = null;
+  const key = send(button.dataset.copy, {}).then((out) => {
+    answer = out;
+    if (!out.ok || typeof out.copy !== "string" || !out.copy) throw new Error("no key");
+    return out.copy;
+  });
+  key.catch(() => {});
+  let copied = false;
+  try {
+    // Safari lets a page copy only while a tap is being handled, so the clipboard is handed a promise now and
+    // the key when it arrives.
+    const text = key.then((value) => new Blob([value], { type: "text/plain" }));
+    await navigator.clipboard.write([new ClipboardItem({ "text/plain": text })]);
+    copied = true;
+  } catch {
+    try {
+      await navigator.clipboard.writeText(await key);   // browsers that take only plain text
+      copied = true;
+    } catch {
+      copied = false;
+    }
+  } finally {
+    working = false;
+  }
+  if (answer && answer.ok && typeof answer.html === "string") {
+    show(answer);    // there was no key to copy, and the program sent a screen saying so
+    return;
+  }
+  if (!copied) {
+    cannotCopy(button);
+    return;
+  }
+  button.textContent = "Copied. Paste it somewhere safe.";
+  setTimeout(() => { button.textContent = label; }, 4000);
+}
+
+// The browser would not copy the key, so its owner can copy it by hand: "Show my key" puts it in a box under the copy
+// button, where it can be selected. The words name only that button and the one beside it, which every screen with a
+// copy button has. The box is made here, never by the program, and it goes when the screen changes.
+function cannotCopy(button) {
+  for (const old of screen.querySelectorAll(".by-hand")) old.remove();
+  const note = document.createElement("p");
+  note.className = "notice by-hand";
+  note.setAttribute("role", "alert");
+  note.textContent = "This browser would not copy the key. “Show my key” puts it on this screen, so that you can select it and copy it yourself.";
+  const reveal = document.createElement("button");
+  reveal.type = "button";
+  reveal.className = "btn quiet by-hand";
+  reveal.textContent = "Show my key";
+  reveal.addEventListener("click", () => showKey(reveal, button.dataset.copy));
+  button.after(note, reveal);
+}
+
+async function showKey(reveal, cmd) {
+  if (working || !ready) return;
+  const shown = screen.querySelector("textarea.by-hand");
+  if (shown) {
+    shown.remove();
+    reveal.textContent = "Show my key";
+    return;
+  }
+  working = true;
+  let out;
+  try {
+    out = await send(cmd, {});
+  } finally {
+    working = false;
+  }
+  if (!out.ok || typeof out.copy !== "string" || !out.copy) {
+    if (out.ok && typeof out.html === "string") show(out);    // there was no key, and the program sent a screen saying so
+    else trouble(typeof out.error === "string" ? out.error : BROKEN);
+    return;
+  }
+  const box = document.createElement("textarea");
+  box.className = "key by-hand";
+  box.readOnly = true;
+  box.rows = 4;
+  for (const [name, value] of [["autocomplete", "off"], ["autocapitalize", "off"], ["autocorrect", "off"], ["spellcheck", "false"],
+    ["aria-label", "Your SimpleFIN key"]]) box.setAttribute(name, value);
+  box.value = out.copy;
+  box.addEventListener("focus", () => box.select());
+  reveal.after(box);
+  reveal.textContent = "Hide my key";
+  box.focus();
+  box.select();
+}
+
 screen.addEventListener("click", (event) => {
   const share = event.target.closest("button[data-share]");
   if (share) {
     shareAddress(share);
     return;
   }
+  const copy = event.target.closest("button[data-copy]");
+  if (copy) {
+    if (!copy.disabled) copyKey(copy);
+    return;
+  }
   const button = event.target.closest("button[data-cmd]");
   if (button && !button.disabled) run(button.dataset.cmd, {}, null, button.dataset.busy || "");
 });
 
-busyStop.addEventListener("click", () => location.reload());   // the worker, and whatever it is stuck on, goes with the page
+// The worker, and whatever it is stuck on, goes with the page. Never while an answer from SimpleFIN may be coming.
+busyStop.addEventListener("click", () => {
+  if (!asking) location.reload();
+});
+
+// While an answer from SimpleFIN may be coming, the browser is asked to check before it leaves the page. Phones
+// often skip that question, which is why the words on the screen say it too.
+window.addEventListener("beforeunload", (event) => {
+  if (!asking) return;
+  event.preventDefault();
+  event.returnValue = true;    // older browsers ask only when this is set
+});
 
 // The browser never sends a form of this page anywhere, whatever the form says: every one is stopped here, and
 // only a form that names a command goes on, to the program.
@@ -316,11 +509,89 @@ document.addEventListener("submit", (event) => {
   if (form && form.matches("form[data-cmd]")) submit(form);
 });
 
+// ---------------------------------------------------------------- one tab at a time
+
+// Each save makes what the phone keeps match the page that saved (engine.mjs). So two open tabs would undo each
+// other: one could put back a key the other had just erased. Only one tab runs the program. It holds a lock that
+// the browser keeps for it, and the browser takes the lock back by itself when that tab is closed, reloaded or
+// thrown out of memory. The lock is for this whole site, which is also how far what the page saves is shared.
+
+// Asks for the lock without waiting in line. True when this page has it, and it is then held until letGo(). False
+// when another tab has it. It throws when the browser refuses to say, or has not said within LOCK_WAIT. A lock granted
+// after that is let go at once: by then this page has gone on without it.
+function askForLock() {
+  return new Promise((resolve, reject) => {
+    let late = false;
+    const timer = setTimeout(() => {
+      late = true;
+      reject(new Error("no answer"));
+    }, LOCK_WAIT);
+    try {
+      navigator.locks.request(LOCK, { ifAvailable: true }, (lock) => {
+        clearTimeout(timer);
+        if (late || !lock) {
+          if (!late) resolve(false);
+          return undefined;    // a lock this page will not use is let go as soon as this returns
+        }
+        resolve(true);
+        return new Promise((release) => { letGo = release; });
+      }).catch((error) => {
+        clearTimeout(timer);
+        if (!late) reject(error);
+      });
+    } catch (error) {
+      clearTimeout(timer);
+      reject(error);
+    }
+  });
+}
+
+async function begin() {
+  // A browser without such locks cannot keep two tabs apart. It is as old as the ones that cannot run the page.
+  if (!navigator.locks || typeof navigator.locks.request !== "function") {
+    cannotRun();
+    return;
+  }
+  for (let n = 0; n < LOCK_TRIES; n++) {
+    if (n) await new Promise((resolve) => setTimeout(resolve, LOCK_PAUSE));
+    let mine;
+    try {
+      mine = await askForLock();
+    } catch {
+      // The browser would not say whether another tab has the page. One set to block this site's data does that.
+      // The page runs all the same, but keeps nothing on this phone, so it cannot undo what another tab saved. The
+      // program says so on its screens.
+      startWorker(false);
+      return;
+    }
+    if (mine) {
+      startWorker(true);
+      return;
+    }
+  }
+  alreadyOpen();
+}
+
+// A browser can put a whole page away when someone leaves it, and bring it back on Back just as it was. A page
+// that is put away stops for good: its worker ends and it lets the lock go, so another tab can run. If it is
+// brought back it starts again, from what the phone has saved, and asks for the lock like any page that opens.
+window.addEventListener("pagehide", (event) => {
+  if (!event.persisted) return;
+  ready = false;
+  asking = false;    // with the worker gone no answer can come, so nothing is left to keep the page open for
+  if (worker) worker.terminate();
+  if (letGo) letGo();
+  plain("This page was put away", ["Tap Try again to open it again."], { again: true });
+});
+window.addEventListener("pageshow", (event) => {
+  if (event.persisted) location.reload();
+});
+
 // ---------------------------------------------------------------- start
 
 if (window.top !== window.self) {
   plain("This page only runs on its own", ["It was opened inside another page, so it stopped. Open it directly:"], { link: location.href });
 } else {
   if (history.state && history.state.deep) history.replaceState(null, "");   // a reload starts on the first screen
-  startWorker();
+  begin();
 }

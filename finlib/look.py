@@ -426,8 +426,9 @@ def _likely_subscription(s: dict) -> bool:
 
 
 def summarize(data: dict, accounts: list[Account], sources: list[Source], notes: list[str], today: date,
-              matched: list[dict] = (), ruled: set[str] = frozenset()) -> dict:
-    """Everything the text and the page show, worked out once. ruled: payees the person's own rules file names."""
+              matched: list[dict] = (), ruled: set[str] = frozenset(), *, synced: bool = False) -> dict:
+    """Everything the text and the page show, worked out once. ruled: payees the person's own rules file names.
+    synced: the accounts were filled by bank sync, not from files, so the notes speak of accounts and history."""
     txns = data["transactions"]
     names = {a.id: a.name for a in accounts}
     kinds = {a.id: a.kind for a in accounts}
@@ -542,22 +543,30 @@ def summarize(data: dict, accounts: list[Account], sources: list[Source], notes:
     warnings = []
     covered = (date.fromisoformat(data["range"]["to"]) - date.fromisoformat(data["range"]["from"])).days + 1 if txns else 0
     if txns and covered < 75:
-        warnings.append(f"These files cover only {covered} days. A monthly charge needs about three months to show as recurring, "
-                        "so this list is probably short. A longer export (12 months if the bank allows it) finds more.")
+        warnings.append((f"The history your banks gave covers only {covered} days. A monthly charge needs about three months to show "
+                         "as recurring, so this list is probably short. It fills in as you keep syncing.") if synced else
+                        (f"These files cover only {covered} days. A monthly charge needs about three months to show as recurring, "
+                         "so this list is probably short. A longer export (12 months if the bank allows it) finds more."))
     elif txns and covered < 380:
-        warnings.append("Yearly subscriptions only show as recurring when the files go back more than a year."
+        warnings.append(("Yearly subscriptions only show as recurring once there is more than a year of history here." if synced else
+                         "Yearly subscriptions only show as recurring when the files go back more than a year.")
                         + (" Charges seen once or twice are listed separately." if possible else ""))
     if len(set(spans.values())) > 1 and len(spans) > 1:
         starts = sorted(s[0] for s in spans.values())
         if (date.fromisoformat(starts[-1]) - date.fromisoformat(starts[0])).days > 45:
-            warnings.append("The files do not cover the same dates, so earlier months are missing some accounts: "
+            warnings.append(("Your accounts do not go back to the same date, so earlier months are missing some of them: " if synced else
+                             "The files do not cover the same dates, so earlier months are missing some accounts: ")
                             + "; ".join(f"{names[a]} {_day(s[0])} to {_day(s[1])}" for a, s in spans.items()) + ".")
-    if unseen_cards:
+    if unseen_cards and synced:
+        warnings.append(f"Your bank account paid ${unseen_cards / 100:,.2f} to credit cards that are not connected here, or in "
+                        "months a card's history does not cover. What was bought with those cards then is not counted here.")
+    elif unseen_cards:
         warnings.append(f"Your bank account paid ${unseen_cards / 100:,.2f} to credit cards that are not in these files, or in "
                         "months a card's file does not cover. What was bought with those cards then is not counted here. "
                         "Add the missing card files to see it.")
     if not has_bank and txns:
-        warnings.append("There is no bank account file here, so money coming in is not shown.")
+        warnings.append("No bank account is connected here, so money coming in is not shown." if synced else
+                        "There is no bank account file here, so money coming in is not shown.")
 
     counted = {a.id: {"spent": 0, "came_in": 0, "moved": 0, "out_rows": 0, "rows": 0} for a in accounts}
     for t in txns:
@@ -578,7 +587,8 @@ def summarize(data: dict, accounts: list[Account], sources: list[Source], notes:
                 fix = (f" Run it again with --spending-{'negative' if a.amount_sign == -1 else 'positive'} "
                        f"\"{a.files[0].name}\" and see which reading makes sense.")
             warnings.append(f"{a.name} comes out with spending below zero ({money(counted[a.id]['spent'])}): more refunds than "
-                            f"purchases. Most often that means its amounts were read the wrong way round.{fix}")
+                            "purchases" + (" in this history." if synced else
+                                           f". Most often that means its amounts were read the wrong way round.{fix}"))
     for m in matched:
         acct = next((a for a in accounts if a.id == m["account"]), None)
         if acct:
@@ -589,10 +599,12 @@ def summarize(data: dict, accounts: list[Account], sources: list[Source], notes:
         c = counted[a.id]
         if a.kind == "bank" and c["rows"] >= 10 and c["out_rows"] in (0, c["rows"]):
             way = "positive" if c["out_rows"] == 0 else "negative"
-            a.notes.append(f"Every amount in this file is {way}, so it does not show which rows are money going out. That is normal "
-                           "for a savings account that only receives deposits. For an account you spend from, its numbers here are wrong.")
+            a.notes.append(f"Every amount in this {'account' if synced else 'file'} is {way}, so it does not show which rows are money "
+                           "going out. That is normal for a savings account that only receives deposits. For an account you spend "
+                           "from, its numbers here are wrong.")
 
     return {
+        **({"synced": True} if synced else {}),
         "made": today.isoformat(),
         "range": data["range"],
         "transactions": len(txns),
@@ -818,6 +830,34 @@ def run(inputs: list[str], *, card: list[str] = (), bank: list[str] = (), invest
     if not data["transactions"]:
         raise ValueError("The files were read, but there are no transactions in them.")
     return summarize(data, accounts, sources, notes, today, matched, ruled)
+
+
+def from_synced(database: str | Path, accounts: list[dict], *, today: date | None = None,
+                work_dir: str | Path | None = None) -> dict:
+    """The same summary for accounts filled by bank sync. Raises ValueError when there is nothing to look at.
+
+    database: the database the sync fills. It is only read: the look works on a copy, because it marks card
+    payments it finds as it goes. accounts: [{"id", "name", "type", "institution"}], the ones being read."""
+    if work_dir:
+        Path(work_dir).mkdir(parents=True, exist_ok=True)
+    work = Path(tempfile.mkdtemp(prefix="money-look-", dir=work_dir))
+    try:
+        with closing(db.connect(database)) as kept, closing(db.connect(work / "look.db")) as conn:
+            kept.backup(conn)
+            stored = {row["id"] for row in conn.execute("SELECT id FROM accounts")}
+            listed = [Account(id=a["id"], name=a["name"], kind=a["type"], institution=a.get("institution", ""),
+                              files=[Source(path=Path(a["id"]), name=a["name"], kind=a["type"], sure=True, why="you said so")])
+                      for a in accounts if a["id"] in stored]
+            matched = pair_card_payments(conn, {a.id: a.kind for a in listed})
+            data = report.build(conn)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    if not data["transactions"]:
+        raise ValueError("Your banks have not sent any transactions yet.")
+    known = {a.id for a in listed}
+    if any(t["account_id"] not in known for t in data["transactions"]):
+        raise ValueError("The saved history holds an account this page no longer lists.")
+    return summarize(data, listed, [], [], today or date.today(), matched, synced=True)
 
 
 # ---------------------------------------------------------------- plain text

@@ -39,6 +39,8 @@ jobs:
         run: node --test tests/test_financial_dashboard.js tests/test_sync_messages.js
       - name: Test the program inside Pyodide, as the phone page runs it
         run: node --test tests/phone_pyodide.test.mjs
+      - name: Test the phone page's worker, with a stand-in for its engine
+        run: node --test tests/phone_worker.test.mjs
 
   browser:
     # Not ubuntu-latest: on the newest 26.04 runner image, Playwright's system packages could not be installed.
