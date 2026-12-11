@@ -63,6 +63,8 @@ jobs:
         run: python -m unittest discover -s tests
       - name: Test the program inside Pyodide, as the phone page runs it
         run: node --test tests/phone_pyodide.test.mjs
+      - name: Test the phone page's worker, with a stand-in for its engine
+        run: node --test tests/phone_worker.test.mjs
       - name: Test the phone page in Chrome's engine and in Safari's
         run: npm run test:phone
 

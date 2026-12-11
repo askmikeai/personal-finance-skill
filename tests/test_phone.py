@@ -577,7 +577,8 @@ class Screens(PhoneCase):
         self.assertIn("the browser refuses any request this page makes to anywhere but two places: this site, where the "
                       "page's own files are, and SimpleFIN", words)
         self.assertIn("your key and your bank data go only between this phone and SimpleFIN", words)
-        self.assertIn("This looks like a first visit", words)
+        self.assertIn("This looks like a first visit, or the phone cleared what the page had saved.", words)
+        self.assertIn("The phone took the page's last save.", words)
         self.assertIn("Not affiliated with SimpleFIN or any bank.", words)
         self.assertIn("Version 9.9 · abc1234.", words)
         self.assertIn("Nothing from the files you pick is ever saved.", words)
@@ -585,15 +586,39 @@ class Screens(PhoneCase):
         self.assertIn("stored without extra encryption", words)
         self.assertIn("the phone holds the new key until you say where it should live", words)
         self.assertIn('<a href="NOTICE.txt" target="_blank" rel="noopener noreferrer">Open-source notices</a>', self.phone.handle("about")["html"])
-        self.assertIn("kept a note from an earlier visit (visit 2)", text_of(self.new_phone().handle("about")["html"]))
+        self.assertIn("This phone kept a note from an earlier visit (visit 2), and it took the page's last save.",
+                      text_of(self.new_phone().handle("about")["html"]))
         words = text_of(self.new_phone(protected=False, can_save=False).handle("about")["html"])
         self.assertIn("This browser is not applying the page's safety rules.", words)
         self.assertIn("Bank sync is switched off in this browser.", words)
-        self.assertIn("This browser will not let the page save anything.", words)
+        self.assertIn("On this visit the page could not open its storage on this phone, so it is saving nothing here.", words)
+        self.assertNotIn("took the page's last save", words)
         for unknown in (None, "yes", 1):
             words = text_of(self.new_phone(protected=unknown).handle("about")["html"])
             self.assertIn("The page could not check whether this browser is applying its safety rules.", words, repr(unknown))
             self.assertIn("Bank sync stays switched off until the check passes.", words)
+
+    def test_the_about_screen_says_how_saving_stands_now_not_how_it_stood_at_the_start(self):
+        # The phone refuses a save partway through a visit, and later takes one. Each time the screen says what is so.
+        p = self.new_phone()
+        self.assertIn("it took the page's last save", text_of(p.handle("about")["html"]))
+        p.handle("not_saved", {"during": "start"})
+        words = text_of(p.handle("about")["html"])
+        self.assertIn("This phone did not take the page's last save, so what it has stored may not match what the page shows.", words)
+        self.assertNotIn("took the page's last save", words.replace("did not take the page's last save", ""))
+        self.assertTrue(p.handle("save_again")["save"])
+        self.assertIn("it took the page's last save", text_of(p.handle("about")["html"]), "the next command means the save went through")
+        # A note that came back damaged: the page reaches the phone's storage, and adds nothing of its own to it.
+        (self.root / "keep" / phone.NOTE).write_text("not json", encoding="utf-8")
+        words = text_of(self.new_phone().handle("about")["html"])
+        self.assertIn("The note this page keeps on this phone could not be read.", words)
+        self.assertNotIn("could not open its storage", words)
+
+    def test_the_about_screen_says_what_the_limit_on_requests_is_worth(self):
+        words = text_of(self.phone.handle("about")["html"])
+        self.assertIn(f"The page stops after {phone.ASKS_A_DAY} requests to SimpleFIN in a day. That count is a courtesy, kept in "
+                      "the note on this phone: it starts again in a private window, or when the page is reloaded after "
+                      "“Erase everything”. SimpleFIN keeps its own limit.", words)
 
     def test_the_about_screen_shows_the_speed_the_page_measured(self):
         plain = self.phone.handle("about")["html"]
@@ -733,6 +758,58 @@ def bank_screens(case: unittest.TestCase, root: Path) -> dict[str, str]:
     unsaved = bank_phone(root / "unsaved")
     unsaved.handle("connect", {"token": phone_bank.TOKEN, "remember": "on"})
     keep("bank: the phone did not save", unsaved, "not_saved", {"during": "connect"})
+    keep("bank: the phone saved after all", unsaved, "save_again")
+    unsaved.handle("accounts")
+    unsaved.handle("accounts_save", {})
+    unsaved.handle("not_saved", {"during": "accounts_save"})
+    keep("bank: money, not saved", unsaved, "bank")
+    keep("bank: home, not saved", unsaved, "home")
+    keep("bank: about, not saved", unsaved, "about")
+    unsaved.handle("key_forget")
+    keep("bank: forgetting was not saved", unsaved, "not_saved", {"during": "key_forget"})
+    keep("bank: home, the key may still be stored", unsaved, "home")
+    keep("bank: money, the key may still be stored", unsaved, "bank")
+    unsaved.handle("erase_go")
+    keep("bank: erasing was not saved", unsaved, "not_saved", {"during": "erase_go"})
+    keep("bank: home, erasing was not saved", unsaved, "home")
+    held = bank_phone(root / "held")
+    held.handle("connect", {"token": phone_bank.TOKEN})
+    keep("bank: holding was not saved", held, "not_saved", {"during": "connect"})
+    held.handle("accounts")
+    held.handle("accounts_save", {})
+    held.handle("not_saved", {"during": "accounts_save"})
+    keep("bank: money, holding was not saved", held, "bank")
+    held.handle("key_saved")
+    keep("bank: letting go was not saved", held, "not_saved", {"during": "key_saved"})
+    refused = bank_phone(root / "refused")
+    refused.handle("connect", {"token": "bm90IGEgcmVhbCB0b2tlbg=="})
+    keep("bank: a refused token, not saved", refused, "not_saved", {"during": "connect"})
+    stranded = bank_phone(root / "stranded")
+
+    def fails(*args, **kwargs):
+        raise OSError("no room")
+    stranded._to_memory = fails
+    keep("bank: copy your key", stranded, "connect", {"token": phone_bank.TOKEN})
+    keep("bank: copy your key, not saved", stranded, "not_saved", {"during": "connect"})
+    keep("bank: copy your key, saved after all", stranded, "key_hold")
+    shutil.rmtree(stranded.hold)
+    keep("bank: copy your key, not held yet", stranded, "key")
+    lost = bank_phone(root / "lost", can_save=False)
+    lost._to_memory = fails
+    keep("bank: copy your key, cannot save", lost, "connect", {"token": phone_bank.TOKEN})
+    keep("bank: copy your key, cannot hold", lost, "key_hold")
+    case.assertNotIn("bank: copy your key, smallest", made)
+    made["bank: copy your key, smallest"] = phone_page.KEY_RESCUE_SMALLEST
+    # A page that could not make sure it is the only open tab: it saves nothing, and says why.
+    unlocked = bank_phone(root / "unlocked", alone=False)
+    keep("bank: home, not the only tab for sure", unlocked, "home")
+    keep("bank: about, not the only tab for sure", unlocked, "about")
+    keep("bank: connect, not the only tab for sure", unlocked, "bank")
+    nowhere = bank_phone(root / "nowhere", can_save=False)
+    nowhere.handle("connect", {"key": phone_bank.KEY})
+    keep("bank: key of ones own, cannot save", nowhere, "key")
+    keep("bank: forgotten, cannot save", nowhere, "key_forget")
+    keep("bank: erased, cannot save", nowhere, "erase_go")
     for protected in (False, None):
         keep(f"bank: connect, rules {protected}", bank_phone(root / f"rules-{protected}", protected=protected), "bank")
     return made
@@ -781,6 +858,17 @@ class BankConnect(BankCase):
         self.assertEqual((self.claims, self.fetches), ([], []), "looking at the screen asks SimpleFIN nothing")
         self.assertLess(out["html"].index('name="token"'), out["html"].index('name="key"'), "someone new is offered the token box first")
 
+    def test_the_connect_screen_promises_only_what_the_page_does(self):
+        words = self.words("bank")
+        # Remember off is not quite "nothing on this phone": a key from a token is held there until its owner places it.
+        self.assertIn("Off: your key and your bank history stay in this page's memory and are gone when you close it. "
+                      "One exception: a key from a setup token is held on this phone until you say where it should live.", words)
+        # While it waits for SimpleFIN the page offers no way to stop (phone/app.js, and the browser test holds it to that).
+        self.assertIn("After you tap Connect, keep this page open until it answers. While it waits for SimpleFIN it does not "
+                      "offer to stop, because closing or reloading the page then can leave the token used with no key to show "
+                      "for it. If that happens, switch that connection off at SimpleFIN and make a new token.", words)
+        self.assertNotIn("until it says Connected", words)
+
     def test_a_token_is_traded_once_and_the_key_is_held_until_its_owner_decides(self):
         out = self.phone.handle("connect", {"token": f"  {phone_bank.TOKEN[:20]}\n {phone_bank.TOKEN[20:]} "})
         self.assertTrue(out["ok"] and out["save"], "the phone saves the key before anything else is asked")
@@ -828,6 +916,7 @@ class BankConnect(BankCase):
             words = self.words("connect", {"key": bad})
             self.assertIn("That isn't a SimpleFIN key.", words, bad)
             self.assertNotIn("pw@", words)
+            self.assertNotIn("save", self.phone.handle("connect", {"key": bad}), "nothing changed, so the phone is asked to save nothing")
         self.assertEqual((self.claims, self.fetches), ([], []))
         self.assertEqual(files_in(self.keep), [phone.NOTE])
         self.assertEqual(files_in(self.session), [])
@@ -870,7 +959,8 @@ class BankConnect(BankCase):
         self.assertEqual(self.claims, [phone_bank.TOKEN], "the token was not needed a second time")
 
     def test_the_new_key_is_held_before_anything_else_can_go_wrong(self):
-        # Whatever fails once SimpleFIN has answered, the one key that token will ever give is already where a reload finds it.
+        # Whatever fails once SimpleFIN has answered, the one key that token will ever give is already where a reload
+        # finds it, and the screen that goes up hands it over instead of saying to reload.
         def fails(*args, **kwargs):
             raise OSError(f"no room left for {phone_bank.KEY}")
         for step in ("_to_memory", "_to_phone", "_bank_state"):
@@ -878,14 +968,213 @@ class BankConnect(BankCase):
             p = bank_phone(root, claims=self.claims)
             setattr(p, step, fails)
             out = p.handle("connect", {"token": phone_bank.TOKEN, **({"remember": "on"} if step == "_to_phone" else {})})
-            self.assertEqual(out, {"ok": False, "error": "Something went wrong on this page. Reload the page and try again.", "save": True}, step)
+            self.assertTrue(out["ok"] and out["save"], step)
+            self.assertEqual(out["title"], "Copy your key", step)
+            self.assertNotIn("next", out, "nothing more is asked of SimpleFIN until the key is safe")
+            words = text_of(out["html"])
+            self.assertIn("SimpleFIN gave this page a key, and then something went wrong on this page.", words)
+            # The key is held by then, so the screen says so, and names no button it does not have.
+            self.assertIn("This phone is holding the key, so a reload will find it.", words)
+            self.assertIn("Copy it somewhere safe as well. Then reload this page to go on.", words)
+            self.assertNotIn("it may be nowhere else", words)
+            self.assertNotIn("Reload the page and try again", words)
+            self.assertEqual(re.findall(r'data-(?:cmd|copy)="([^"]+)"', out["html"]), ["home", "key_copy"], step)
+            self.assertEqual(p.handle("key_copy"), {"ok": True, "copy": phone_bank.KEY}, f"{step}: the page still has the key to hand over")
             self.assertEqual(simplefin.load_access(root / "keep" / "hold"), phone_bank.KEY, f"{step}: the key is held")
             self.assertNotIn(phone_bank.PASSWORD, p.last_error)
-            # After the reload the page asks for, the key is there, and the token is not asked for again.
+            for secret in SECRETS:
+                self.assertNotIn(secret, json.dumps(out), step)
+            # After a reload the key is there, and the token is not asked for again.
             shutil.rmtree(root / "session", ignore_errors=True)
             again = bank_phone(root, claims=self.claims)
             self.assertEqual(again.handle("bank")["title"], "Your accounts", step)
         self.assertEqual(len(self.claims), 3, "one request for each token, and none after")
+
+    def test_on_a_phone_that_cannot_save_a_failure_after_the_token_is_used_still_leaves_the_key_to_copy(self):
+        # Nothing can hold the key there but the page's own memory. So whatever fails, the key stays in it until its
+        # owner has had the chance to keep it, and every way back into bank sync leads to the screen that hands it over.
+        def fails(*args, **kwargs):
+            raise OSError(f"no room left for {phone_bank.KEY}")
+
+        def no_room_in_memory(folder, access):
+            raise simplefin.SimpleFinError("could not write the key")
+
+        for step in ("_to_memory", "save_access", "_note_banked", "_bank_state"):
+            root = self.root / step
+            p = bank_phone(root, claims=self.claims, can_save=False)
+            if step == "save_access":
+                patched = mock.patch.object(simplefin, "save_access", no_room_in_memory)
+                patched.start()
+                self.addCleanup(patched.stop)
+            else:
+                setattr(p, step, fails)
+            out = p.handle("connect", {"token": phone_bank.TOKEN})
+            if step == "save_access":
+                patched.stop()
+            self.assertTrue(out["ok"], f"{step}: {p.last_error}")
+            self.assertEqual(out["title"], "Copy your key", step)
+            self.assertEqual(files_in(root / "keep"), [], f"{step}: this phone keeps nothing")
+            self.assertEqual(p.handle("key_copy"), {"ok": True, "copy": phone_bank.KEY}, f"{step}: the key is still in the page")
+            for cmd in ("bank", "key"):
+                again = p.handle(cmd)
+                self.assertTrue(again["ok"], f"{step} {cmd}: {p.last_error}")
+                words = text_of(again["html"])
+                # Where the key never reached its place, or the page is still failing, that is the same screen again.
+                # Where it did, the usual screen says the same thing: copy it before closing.
+                if step in ("_to_memory", "save_access", "_bank_state"):
+                    self.assertEqual(again["title"], "Copy your key", f"{step} {cmd}")
+                self.assertIn("Copy my key", words, f"{step} {cmd}")
+                self.assertRegex(words, r"Copy it (now and keep it )?somewhere safe,? before you close", f"{step} {cmd}")
+            self.assertEqual(p.handle("key_copy"), {"ok": True, "copy": phone_bank.KEY}, step)
+            for secret in SECRETS:
+                self.assertNotIn(secret, json.dumps(out) + p.last_error, step)
+        self.assertEqual(len(self.claims), 4, "each token was traded once, and never again")
+
+    def test_the_key_the_page_hands_over_after_a_failure_is_the_new_one_and_it_goes_when_its_owner_says(self):
+        # An older key is remembered here. A new token is traded, and then putting the new key away fails.
+        older = phone_bank.KEY.replace(phone_bank.PASSWORD, "an-older-made-up-password")
+        self.phone.handle("connect", {"key": older, "remember": "on"})
+
+        def fails(*args, **kwargs):
+            raise OSError("no room")
+        self.phone._to_memory = fails
+        out = self.phone.handle("connect", {"token": phone_bank.TOKEN})
+        self.assertEqual(out["title"], "Copy your key")
+        self.assertEqual(self.phone.handle("key_copy"), {"ok": True, "copy": phone_bank.KEY}, "never the older key")
+        self.assertEqual(simplefin.load_access(self.keep / "bank" / "data"), older, "which is still the one bank sync has")
+        # Its owner says it is kept: the page lets go of it, and says where things stand with the older key.
+        out = self.phone.handle("key_saved")
+        self.assertTrue(out["ok"] and out["save"])
+        words = text_of(out["html"])
+        self.assertIn("This page has let go of the new key. To use it here, connect with the copy you kept, under “Been here before”.", words)
+        self.assertIn("Saved on this phone, together with your bank history.", words)
+        self.assertEqual(self.phone.handle("key_copy"), {"ok": True, "copy": older})
+        self.assertFalse((self.keep / "hold").exists())
+
+    def rescued(self, out: dict, p: phone.Phone, why: str) -> str:
+        """An answer that is the screen handing the key over, and not a word about reloading. Returns its words."""
+        self.assertTrue(out.get("ok"), f"{why}: {out.get('error')} {p.last_error}")
+        self.assertEqual((out["title"], out.get("failed")), ("Copy your key", True), why)
+        words = text_of(out["html"])
+        self.assertNotIn("Reload the page and try again", words, why)
+        self.assertIn("Copy it now and keep it somewhere safe, before you close or reload this page.", words, why)
+        self.assertIn('data-copy="key_copy">Copy my key</button>', out["html"], why)
+        self.assertEqual(p.handle("key_copy"), {"ok": True, "copy": phone_bank.KEY}, f"{why}: the page still has the key to hand over")
+        for secret in SECRETS:
+            self.assertNotIn(secret, json.dumps(out), why)
+        return words
+
+    def test_an_error_while_the_new_key_is_only_in_the_page_never_says_to_reload(self):
+        def breaks(*args, **kwargs):
+            raise RuntimeError(f"could not open {phone_bank.KEY}")
+
+        def fails(*args, **kwargs):
+            raise RuntimeError("a made-up failure")
+        # A phone that cannot save: after "Reload the page and try again" the key would be gone for good.
+        p = self.again(fetcher=breaks, can_save=False)
+        self.assertTrue(p.handle("connect", {"token": phone_bank.TOKEN})["ok"])
+        self.rescued(p.handle("accounts"), p, "a bank command")
+        for secret in SECRETS:
+            self.assertNotIn(secret, p.last_error)
+        # Not only bank commands. The screen that hands the key over has a Back button, and Back is the first
+        # screen: so is the About screen, so is a look. None of them touches the key, and each can fail.
+        for cmd, (where, name) in {"home": (phone_page, "home"), "about": (phone_page, "about"), "computer": (phone_page, "on_computer"),
+                                   "demo": (look, "run"), "key": (phone_page, "key"), "erase": (phone_page, "erase")}.items():
+            with mock.patch.object(where, name, fails):
+                self.rescued(p.handle(cmd), p, f"{cmd}, with {name} failing")
+        # A look at picked files that fails partway.
+        p.incoming.mkdir(parents=True, exist_ok=True)
+        (p.incoming / "0").write_text(CARD, encoding="utf-8")
+        with mock.patch.object(look, "run", fails):
+            self.rescued(p.handle("look", {"files": [{"slot": 0, "name": "card.csv"}]}), p, "a look at picked files")
+        # Something every screen asks for fails, so every command does.
+        with mock.patch.object(p, "_bank_state", fails):
+            for cmd in ("home", "bank", "key", "sync", "key_remember", "reconnect"):
+                self.rescued(p.handle(cmd), p, f"{cmd}, with what every screen asks for failing")
+        # What goes wrong outside any command: the bookkeeping before one and after one, a command the program does
+        # not know, a command that is not a name, and details that cannot be read.
+        for step in ("_settle", "_give_back"):
+            with mock.patch.object(p, step, fails):
+                self.rescued(p.handle("home"), p, f"home, with {step} failing")
+        # On a phone that saves, the list of what to save is bookkeeping too, after any command that saves. Here
+        # the phone refused the save of the key, so the key is only in this page.
+        saves = bank_phone(self.root / "saves", fetcher=breaks)
+        saves.handle("connect", {"token": phone_bank.TOKEN})
+        saves.handle("not_saved", {"during": "connect"})
+        with mock.patch.object(saves, "_kept_files", fails):
+            self.rescued(saves.handle("accounts"), saves, "accounts, with _kept_files failing")
+        self.rescued(p.handle("no_such_command"), p, "a command the program does not know")
+        self.rescued(p.handle(None), p, "a command that is not a name")
+        self.rescued(p.handle(["home"]), p, "a command that is a list")
+        self.rescued(json.loads(p.handle_json("home", "{not json")), p, "details that cannot be read")
+        with mock.patch.object(p, "handle", lambda cmd, args=None: {"ok": True, "html": {1, 2}}):    # an answer that cannot be written as text
+            out = json.loads(p.handle_json("home", "{}"))
+        self.rescued(out, p, "an answer that cannot be sent")
+        # This phone saves nothing, so the screen offers no way to put the key on it, and says the copy is the only one.
+        out = p.handle("no_such_command")
+        self.assertEqual(re.findall(r'data-(?:cmd|copy)="([^"]+)"', out["html"]), ["home", "key_copy", "key_saved"])
+        self.assertIn("The page cannot put this key on this phone on this visit, so the copy you keep is the only one.", text_of(out["html"]))
+        self.assertNotIn("save", out, "and nothing is asked to be saved where nothing is")
+        # Once its owner has it, an error is an error again, and reloading is the thing to do.
+        self.assertTrue(p.handle("key_saved")["ok"])
+        self.assertEqual(p.handle("accounts"), {"ok": False, "error": "Something went wrong on this page. Reload the page and try again."})
+        with mock.patch.object(phone_page, "home", fails):
+            self.assertEqual(p.handle("home"), {"ok": False, "error": phone.BROKEN})
+        self.assertEqual(p.handle("no_such_command"), {"ok": False, "error": phone.UNKNOWN})
+        self.assertEqual(json.loads(p.handle_json("home", "{not json")), {"ok": False, "error": phone.UNKNOWN})
+        with mock.patch.object(p, "_settle", fails):
+            self.assertEqual(p.handle("home"), {"ok": False, "error": phone.BROKEN_BANK}, "and handle does not raise then either")
+        # The same while a phone that does save has refused the save that was to hold the key. There the screen
+        # offers to ask the phone again.
+        other = bank_phone(self.root / "other", fetcher=breaks)
+        other.handle("connect", {"token": phone_bank.TOKEN})
+        other.handle("not_saved", {"during": "connect"})
+        out = other.handle("accounts")
+        self.rescued(out, other, "a bank command after a refused save")
+        self.assertTrue(out["save"], "what a bank command wrote before it failed is still saved")
+        other.handle("not_saved", {"during": "accounts"})
+        with mock.patch.object(phone_page, "home", fails):
+            out = other.handle("home")
+        words = self.rescued(out, other, "the first screen after a refused save")
+        self.assertNotIn("save", out, "a command that is not bank sync's changed nothing to save")
+        self.assertIn("This phone did not take the page's last save. “Try saving again” asks it once more to hold the key, "
+                      "so that a reload finds it.", words)
+        self.assertEqual(re.findall(r'data-(?:cmd|copy)="([^"]+)"', out["html"]), ["home", "key_copy", "key_hold", "key_saved"])
+        # And where the phone does hold the key, a failure is told the plain way: there a reload loses nothing.
+        held = bank_phone(self.root / "held", fetcher=breaks)
+        held.handle("connect", {"token": phone_bank.TOKEN})
+        with mock.patch.object(phone_page, "home", fails):
+            self.assertEqual(held.handle("home"), {"ok": False, "error": phone.BROKEN})
+        self.assertEqual(held.handle("no_such_command"), {"ok": False, "error": phone.UNKNOWN})
+        self.assertEqual(simplefin.load_access(self.root / "held" / "keep" / "hold"), phone_bank.KEY)
+
+    def test_the_screen_that_hands_the_key_over_goes_up_even_when_it_cannot_be_made(self):
+        def fails(*args, **kwargs):
+            raise RuntimeError(f"could not make a screen for {phone_bank.KEY}")
+        smallest = phone_page.KEY_RESCUE_SMALLEST
+        self.assertIn('data-copy="key_copy">Copy my key</button>', smallest)
+        self.assertEqual(re.findall(r'data-cmd="([^"]+)"', smallest), [], "it asks nothing more of a page that is failing")
+        self.assertIn("Copy it now and keep it somewhere safe, before you close or reload this page.", text_of(smallest))
+        # A key that could not be put away, on a phone that cannot save, and now the screen for it fails as well.
+        p = self.again(can_save=False)
+        p._to_memory = fails
+        with mock.patch.object(phone_page, "key_rescue", fails):
+            answers = {"connect": p.handle("connect", {"token": phone_bank.TOKEN}), "bank": p.handle("bank"), "key": p.handle("key"),
+                       "key_hold": p.handle("key_hold"), "page_failed": p.handle("page_failed", {"saved": False}),
+                       "no_such_command": p.handle("no_such_command")}
+            with mock.patch.object(phone_page, "home", fails):
+                answers["home"] = p.handle("home")
+        for cmd, out in answers.items():
+            self.assertEqual((out["ok"], out["title"], out["html"]), (True, "Copy your key", smallest), cmd)
+            for secret in SECRETS:
+                self.assertNotIn(secret, json.dumps(out) + p.last_error, cmd)
+        self.assertEqual(p.handle("key_copy"), {"ok": True, "copy": phone_bank.KEY})
+        # Whatever it is that fails while the screen is being worked out.
+        answers = iter([True])
+        with mock.patch.object(p, "_key_only_here", lambda: next(answers)):    # the second time it is asked, it fails
+            out = p.handle("no_such_command")
+        self.assertEqual((out["ok"], out["html"]), (True, smallest))
+        self.assertEqual(len(self.claims), 1)
 
     def test_a_page_closed_partway_through_remembering_finishes_it_on_the_next_visit(self):
         # The key was held, bank sync's folder had reached the phone, and the page closed before the key was put in it.
@@ -1314,6 +1603,7 @@ class BankKey(BankCase):
         p.handle("connect", {"token": phone_bank.TOKEN})
         out = p.handle("accounts")
         self.assertEqual(out, {"ok": False, "error": "Something went wrong on this page. Reload the page and try again.", "save": True})
+        self.assertEqual(out["error"], phone.BROKEN_BANK)
         self.assertIn("RuntimeError", p.last_error)
         self.assertIn("phone.py", p.last_error)
         for secret in SECRETS:
@@ -1323,26 +1613,43 @@ class BankKey(BankCase):
     def test_what_the_phone_did_not_save_is_not_called_saved(self):
         # phone/worker.mjs asks for this when the phone refuses a save the page had counted on.
         connect_and_read(self.phone, remember="on")
+        self.phone.handle("key")
         out = self.phone.handle("not_saved", {"during": "key_remember"})
         self.assertNotIn("save", out)
         words = text_of(out["html"])
         self.assertIn("This phone did not save that change, so it may be gone after a reload.", words)
-        self.assertIn("It was meant to be saved on this phone, but the phone did not take the last save.", words)
+        self.assertIn("Meant to be saved on this phone, together with your bank history. But the phone did not take the last "
+                      "save, so the key may be only in this page's memory. Copy it somewhere safe, then try saving again.", words)
         self.assertNotIn("Saved on this phone, together with your bank history.", words)
-        self.assertEqual(self.phone.info["storage"], "off")
-        # A key that was only being held is treated as held nowhere: its owner is told to copy it.
+        self.assertNotIn("may still be stored", words, "nothing was being taken off the phone")
+        self.assertIn('data-cmd="save_again" data-busy="Saving…">Try saving again</button>', out["html"])
+        self.assertEqual(self.phone.info["storage"], "kept" if self.phone.info["visits"] > 1 else "first", "one refusal does not switch saving off")
+        # A key that was only being held is still held in the page, to go to the phone with the next save that works.
         other = bank_phone(self.root / "other")
         other.handle("connect", {"token": phone_bank.TOKEN})
-        words = text_of(other.handle("not_saved", {"during": "connect"})["html"])
-        self.assertIn("Copy it somewhere safe before you close this page", words)
-        self.assertNotIn("This phone is holding it", words)
-        self.assertFalse((self.root / "other" / "keep" / "hold").exists())
-        # At the very start only the count of visits was being saved, so nothing is said, and saving counts as off.
+        out = other.handle("not_saved", {"during": "connect"})
+        words = text_of(out["html"])
+        self.assertIn("This phone is meant to be holding it until you choose where it lives. But the phone did not take the "
+                      "last save, so the key may be only in this page's memory. Copy it somewhere safe, then try saving again.", words)
+        self.assertNotIn("This phone is holding it until", words)
+        self.assertEqual(simplefin.load_access(self.root / "other" / "keep" / "hold"), phone_bank.KEY, "nothing is given up")
+        self.assertEqual(other.handle("key_copy"), {"ok": True, "copy": phone_bank.KEY})
+        for label in ("Copy my key", "Try saving again", "Remember on this phone", "I saved it myself. Stop holding it."):
+            self.assertIn(label, words)
+        # At the very start only the count of visits was being saved. Someone with nothing here is not troubled with
+        # it on the first screen, and the About screen says how things stand.
         fresh = bank_phone(self.root / "fresh")
         out = fresh.handle("not_saved", {"during": "start"})
         self.assertTrue(out["home"])
-        self.assertNotIn("did not save", text_of(out["html"]))
-        self.assertIn("This browser will not let the page save anything.", text_of(fresh.handle("about")["html"]))
+        self.assertNotIn("did not take", text_of(out["html"]))
+        self.assertNotIn('data-cmd="key"', out["html"])
+        self.assertIn("This phone did not take the page's last save", text_of(fresh.handle("about")["html"]))
+        # Someone whose key and history are on this phone is told on the first screen too.
+        back = self.reload()
+        out = back.handle("not_saved", {"during": "start"})
+        words = text_of(out["html"])
+        self.assertIn("This phone did not take the page's last save, so what it has stored may not match what this page shows.", words)
+        self.assertIn('data-cmd="key">Key and data</button>', out["html"])
 
     def test_the_days_requests_to_simplefin_are_counted_across_reloads(self):
         connect_and_read(self.phone)    # one token, one list of accounts, two pieces of history
@@ -1380,3 +1687,543 @@ class BankKey(BankCase):
         self.assertGreaterEqual(named, {"bank", "reconnect", "connect", "accounts", "accounts_save", "sync", "key", "key_copy",
                                         "key_saved", "key_remember", "key_unremember", "key_forget", "erase", "erase_go", "computer", "home"})
         self.assertLessEqual(phone.BANK_COMMANDS, set(self.phone._commands))
+
+
+# ---------------------------------------------------------------- bank sync, with a phone that can refuse a save
+
+DOUBT = r"did not take the (page's )?last save|may still be stored on this phone"
+NOT_A_TOKEN = "bm90IGEgcmVhbCB0b2tlbg=="
+
+
+def note_on(folder: Path) -> dict:
+    try:
+        return json.loads((folder / phone.NOTE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def counted(n: int) -> dict:
+    return {"day": BANK_DAY, "n": n}
+
+
+class Tab:
+    """The page as phone/worker.mjs runs it, with a folder standing in for what the phone keeps between visits.
+
+    Each command goes the way the worker sends it. First the requests it may make are counted, and that count is
+    saved. Then the command runs. Then what it changed is saved, and when the phone refuses, the program is asked
+    for the screen that says so. A save makes the phone's folder match the page's, also in what is no longer there,
+    as the browser's does. `refuse` makes the phone say no to every save."""
+
+    lands = False    # with refuse: the phone says no, and keeps the save all the same, as a save cut off late can
+
+    def __init__(self, root: Path, *, claims: list | None = None, fetches: list | None = None, claimer=None, fetcher=None,
+                 can_save: bool = True, **start):
+        self.stored = root / "phone"    # what the phone holds: all that is left when the page closes
+        self.keep, self.session = root / "page" / "keep", root / "page" / "session"
+        shutil.rmtree(root / "page", ignore_errors=True)    # a page that opens has nothing in its memory
+        self.can_save, self.refuse = can_save, False
+        self.asking: list[bool] = []    # for each command: whether the worker said a request may be on its way
+        if can_save and self.stored.is_dir():
+            shutil.copytree(self.stored, self.keep)
+        self.page = phone.Phone(self.keep, self.session, build={"repo": "https://github.com/example/money"},
+                                claimer=claimer or phone_bank.claimer(claims), fetcher=fetcher or phone_bank.fetcher(fetches))
+        self.first = self.send("start", {"protected": True, "today": BANK_DAY, **start})
+        assert self.first["ok"], self.page.last_error
+
+    def save(self) -> bool:
+        if not self.can_save or (self.refuse and not self.lands):
+            return False
+        shutil.rmtree(self.stored, ignore_errors=True)
+        if self.keep.is_dir():
+            shutil.copytree(self.keep, self.stored)
+        return not self.refuse
+
+    def fail(self) -> dict:
+        """What phone/worker.mjs does when something fails outside the program's own answer: it asks the phone to
+        save, where it saves at all, and then asks the program what to show (failed, in the worker)."""
+        saved = self.save() if self.can_save else False
+        return self.page.handle("page_failed", {"saved": saved})
+
+    def send(self, cmd: str, args: dict | None = None) -> dict:
+        args = dict(args or {})
+        if cmd == "start":
+            args["can_save"] = self.can_save
+        ahead = self.page.handle("count_ahead", {"cmd": cmd, "args": args})
+        self.asking.append(ahead.get("asks", 0) > 0)
+        if ahead.get("save") and not self.save() and self.can_save:
+            self.page.handle("not_saved", {"during": "count_ahead"})
+        out = self.page.handle(cmd, args)
+        if out.get("save"):
+            out["saved"] = self.save()
+            if not out["saved"] and self.can_save:
+                out = {**self.page.handle("not_saved", {"during": cmd}), "saved": False}
+        return out
+
+    def words(self, cmd: str, args: dict | None = None) -> str:
+        out = self.send(cmd, args)
+        assert out["ok"], self.page.last_error
+        return text_of(out["html"])
+
+    def connect_and_read(self, **form) -> None:
+        for cmd, args in (("connect", {"token": phone_bank.TOKEN, **form}), ("accounts", {}), ("accounts_save", {})):
+            out = self.send(cmd, args)
+            assert out["ok"] and out.get("saved"), self.page.last_error
+
+
+class BankSaving(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp(prefix="phone-saving-"))
+        self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
+        self.claims: list = []
+        self.fetches: list = []
+
+    def tab(self, root: Path | None = None, **more) -> Tab:
+        """The page, opened (or reloaded) on the same phone."""
+        return Tab(root or self.root, claims=self.claims, fetches=self.fetches, **more)
+
+    def keys_on(self, folder: Path) -> list[str]:
+        return [name for name in files_in(folder) if name.endswith(simplefin.ACCESS_FILE)]
+
+    # ------------------------------------------------------------ a save the phone refuses
+
+    # ------------------------------------------------------------ what a refused save leaves in doubt
+
+    def test_a_save_the_phone_said_no_to_may_have_landed_so_what_it_carried_stays_in_doubt(self):
+        tab = self.tab()
+        tab.refuse = tab.lands = True    # the phone says no to holding the new key, but keeps it all the same
+        out = tab.send("connect", {"token": phone_bank.TOKEN})
+        self.assertIs(out["saved"], False)
+        self.assertEqual(self.keys_on(tab.stored), ["hold/simplefin_access"], "the key did land on the phone")
+        # Its owner saves the key and tells the page to stop holding it. The phone refuses that too, so it may still
+        # have the key that the first save was carrying, and the screen has to say so.
+        tab.lands = False
+        words = text_of(tab.send("key_saved")["html"])
+        self.assertIn(phone.STILL_STORED.format(what=phone_page.LEFT["key"]), words)
+        self.assertEqual(self.keys_on(tab.stored), ["hold/simplefin_access"], "and it does")
+        tab.refuse = False
+        self.assertIn(phone.SAVED_AGAIN, text_of(tab.send("save_again")["html"]))
+        self.assertEqual(self.keys_on(tab.stored), [], "a save that works takes it off")
+
+    def test_a_key_the_phone_may_still_have_is_not_taken_for_a_new_one_put_in_the_same_place(self):
+        tab = self.tab()
+        tab.connect_and_read()
+        self.assertTrue(tab.send("key_remember")["saved"])
+        self.assertEqual(self.keys_on(tab.stored), ["bank/data/simplefin_access"])
+        # Forget the key, and the phone refuses. Then paste another key to remember, in the same place, and the
+        # phone refuses again. The phone may still have the first key, whatever the names of the files say.
+        tab.refuse = True
+        self.assertIn(phone.STILL_STORED.format(what=phone_page.LEFT["key"]), text_of(tab.send("key_forget")["html"]))
+        other = phone_bank.KEY.replace(phone_bank.PASSWORD, "another-made-up-password")
+        words = text_of(tab.send("connect", {"key": other, "remember": "on"})["html"])
+        self.assertIn(phone.STILL_STORED.format(what=phone_page.LEFT["old key"]), words)
+        self.assertEqual(simplefin.load_access(tab.stored / "bank" / "data"), phone_bank.KEY, "the phone does still have the first key")
+        # Until a save works, every screen keeps saying it.
+        self.assertIn(phone_page.LEFT["old key"], text_of(tab.send("key")["html"]))
+        tab.refuse = False
+        self.assertIn(phone.SAVED_AGAIN, text_of(tab.send("save_again")["html"]))
+        self.assertEqual(simplefin.load_access(tab.stored / "bank" / "data"), other, "and then the phone has the new key only")
+        self.assertNotIn(phone_page.LEFT["old key"], text_of(tab.send("key")["html"]))
+
+    def test_a_count_the_phone_would_not_save_is_not_taken_for_a_save_that_worked(self):
+        tab = self.tab(fetcher=phone_bank.fetcher(self.fetches))
+        tab.refuse = True
+        tab.send("connect", {"token": phone_bank.TOKEN})    # the phone did not take the key
+        tab.refuse = False
+        # The worker saves the count before a command that may ask SimpleFIN, and tells the program when the phone
+        # refused (count_ahead, then not_saved). The command after it must not take that save as one that worked.
+        ahead = tab.page.handle("count_ahead", {"cmd": "accounts", "args": {}})
+        self.assertTrue(ahead.get("save"))
+        tab.page.handle("not_saved", {"during": "count_ahead"})
+
+        def breaks(*args, **kwargs):
+            raise RuntimeError("a made-up failure")
+        with mock.patch.object(tab.page, "_fetch_once", breaks):
+            out = tab.page.handle("accounts")
+        self.assertEqual((out["ok"], out.get("failed"), out["title"]), (True, True, "Copy your key"),
+                         "the key may still be only in this page, so a failure hands it over and does not say reload")
+
+    # ------------------------------------------------------------ a failure outside the program
+
+    def test_a_failure_outside_the_program_saves_first_and_never_loses_a_new_key(self):
+        tab = self.tab()
+        tab.refuse = True
+        tab.send("connect", {"token": phone_bank.TOKEN})
+        out = tab.fail()    # the phone refuses the save the worker tries first: the key is only in the page
+        self.assertEqual((out["ok"], out.get("failed"), out["title"]), (True, True, "Copy your key"))
+        words = text_of(out["html"])
+        self.assertNotIn("Reload the page and try again", words)
+        self.assertEqual(re.findall(r'data-(?:cmd|copy)="([^"]+)"', out["html"]), ["home", "key_copy", "key_hold", "key_saved"])
+        self.assertNotIn("save", out, "the program asks for no save: the worker has just tried one")
+        self.assertEqual(tab.send("key_copy"), {"ok": True, "copy": phone_bank.KEY})
+        # The phone takes saves again. The worker's save puts the key on the phone, so now a reload finds it, and
+        # a failure is told the plain way.
+        tab.refuse = False
+        self.assertEqual(tab.fail(), {"ok": False, "error": phone.BROKEN_BANK})
+        self.assertEqual(simplefin.load_access(tab.stored / "hold"), phone_bank.KEY)
+        self.assertEqual(self.tab().send("bank")["title"], "Your accounts", "and a reload does find it")
+        # A phone that saves nothing: the worker does not try, and the key is handed over.
+        nowhere = self.tab(self.root / "nowhere", can_save=False)
+        nowhere.send("connect", {"token": phone_bank.TOKEN})
+        out = nowhere.fail()
+        self.assertEqual((out["ok"], out.get("failed"), out["title"]), (True, True, "Copy your key"))
+        self.assertIn("The page cannot put this key on this phone on this visit, so the copy you keep is the only one.", text_of(out["html"]))
+        self.assertEqual(self.claims, [phone_bank.TOKEN, phone_bank.TOKEN], "each token was traded once")
+        # With no new key, there is nothing to hand over.
+        pasted = self.tab(self.root / "pasted")
+        pasted.send("connect", {"key": phone_bank.KEY})
+        self.assertEqual(pasted.fail(), {"ok": False, "error": phone.BROKEN_BANK})
+
+    def test_a_page_that_is_not_alone_asks_for_no_save_even_where_the_phone_could_save(self):
+        # The worker opens no storage when the page is not alone, so it says it cannot save. Should it ever say it
+        # can, the program still asks for no save: another tab may be saving the same files.
+        unsure = Tab(self.root / "unsure", claims=self.claims, fetches=self.fetches, can_save=True, alone=False)
+        self.assertIn(phone_page.NOT_KEPT, text_of(unsure.first["html"]))
+        self.assertFalse(unsure.first.get("save"))
+        for cmd, args in (("demo", {}), ("connect", {"token": phone_bank.TOKEN}), ("key_hold", {}), ("key_saved", {})):
+            self.assertFalse(unsure.send(cmd, args).get("save"), cmd)
+        self.assertFalse(unsure.stored.exists(), "nothing was saved on the phone")
+
+    def test_a_page_that_could_not_make_sure_it_is_alone_saves_nothing(self):
+        tab = self.tab()
+        tab.connect_and_read()
+        self.assertTrue(tab.send("key_remember")["saved"])
+        before = files_in(tab.stored)
+        # The browser would not say whether another tab has the page (phone/app.js): the worker opens no storage,
+        # so it hands the program nothing that was saved, and says why.
+        alone = Tab(self.root, claims=self.claims, fetches=self.fetches, can_save=False, alone=False)
+        words = text_of(alone.first["html"])
+        self.assertIn(phone_page.NOT_KEPT, words)
+        self.assertNotIn("save", alone.send("demo"))
+        self.assertEqual(alone.page.handle("count_ahead", {"cmd": "connect", "args": {"token": phone_bank.TOKEN}}).get("save"), None)
+        self.assertEqual(files_in(tab.stored), before, "what another tab saved is untouched")
+
+    def test_a_key_being_held_is_not_given_up_when_the_phone_refuses_a_save(self):
+        tab = self.tab()
+        tab.refuse = True
+        out = tab.send("connect", {"token": phone_bank.TOKEN})
+        self.assertIs(out["saved"], False)
+        self.assertNotIn("next", out, "the screen that says the key is not safe yet stays up")
+        words = text_of(out["html"])
+        self.assertIn("This phone is meant to be holding it until you choose where it lives. But the phone did not take the "
+                      "last save, so the key may be only in this page's memory.", words)
+        self.assertEqual(self.keys_on(tab.stored), [], "the phone has no key")
+        self.assertEqual(tab.send("key_copy"), {"ok": True, "copy": phone_bank.KEY}, "and the page still does")
+        # The phone takes saves again. The very next one puts the held key there: nobody has to ask a second time.
+        tab.refuse = False
+        out = tab.send("accounts")
+        self.assertIs(out["saved"], True)
+        self.assertIn("This phone is holding it for now, so that a reload cannot lose it.", text_of(out["html"]))
+        self.assertEqual(simplefin.load_access(tab.stored / "hold"), phone_bank.KEY)
+        again = self.tab()
+        self.assertEqual(again.send("bank")["title"], "Your accounts", "and a reload finds it")
+        self.assertEqual(self.claims, [phone_bank.TOKEN], "the token was traded once")
+
+    def test_a_key_the_phone_already_holds_survives_a_later_refusal(self):
+        tab = self.tab()
+        self.assertIs(tab.send("connect", {"token": phone_bank.TOKEN})["saved"], True)
+        tab.refuse = True
+        out = tab.send("accounts")
+        self.assertIs(out["saved"], False)
+        self.assertRegex(text_of(out["html"]), DOUBT)
+        self.assertEqual(simplefin.load_access(tab.keep / "hold"), phone_bank.KEY, "the page gives up nothing")
+        tab.refuse = False
+        self.assertIs(tab.send("accounts")["saved"], True)
+        self.assertIs(tab.send("accounts_save", {})["saved"], True)
+        self.assertEqual(simplefin.load_access(tab.stored / "hold"), phone_bank.KEY, "and a save that works deletes nothing")
+        self.assertIn("This phone is holding it until you choose where it lives.", tab.words("key"))
+        self.assertEqual(self.tab().send("bank")["title"], "Your accounts")
+
+    def test_forgetting_erasing_and_stopping_say_so_when_the_phone_would_not_save(self):
+        key, both = "Your key", "Your key and your bank history"
+        cases = (("key_forget", {"remember": "on"}, key), ("key_unremember", {"remember": "on"}, both),
+                 ("erase_go", {"remember": "on"}, both), ("key_saved", {}, key), ("key_forget", {}, key), ("erase_go", {}, key))
+        for n, (cmd, form, what) in enumerate(cases):
+            case = f"{cmd} {form}"
+            tab = self.tab(self.root / f"case-{n}")
+            tab.connect_and_read(**form)
+            before = files_in(tab.stored)
+            self.assertEqual(len(self.keys_on(tab.stored)), 1, case)
+            tab.refuse = True
+            out = tab.send(cmd)
+            self.assertIs(out["saved"], False, case)
+            words = text_of(out["html"])
+            self.assertIn(f"This phone would not save that change. {what} may still be stored on this phone. Try saving again, "
+                          "or clear this site's data in the browser's settings.", words, case)
+            for untrue in ("The key is forgotten on this phone.", "Everything this page had saved on this phone is erased.",
+                           "are off this phone", "This phone no longer holds your key.", "It is gone from this phone"):
+                self.assertNotIn(untrue, words, case)
+            self.assertIn('data-cmd="save_again"', out["html"], case)
+            self.assertEqual(files_in(tab.stored), before, f"{case}: the phone has it all still")
+            # Until a save works, every screen that says where things are says this too.
+            for look in ("home", "key", "about", "key"):
+                said = tab.words(look)
+                self.assertRegex(said, DOUBT, f"{case}: {look}")
+                self.assertNotIn("The key is not, so", said, f"{case}: {look}")
+                self.assertNotIn("It is gone from this phone", said, f"{case}: {look}")
+            self.assertIn(f"{what} may still be stored on this phone until a save works.", tab.words("key"), case)
+            # Trying again while the phone still refuses changes nothing, and says the same.
+            self.assertIn(f"{what} may still be stored on this phone.", tab.words("save_again"), case)
+            self.assertEqual(files_in(tab.stored), before, case)
+            # The phone takes the save. Now it is so, and the screens say so.
+            tab.refuse = False
+            out = tab.send("save_again")
+            self.assertIs(out["saved"], True, case)
+            words = text_of(out["html"])
+            self.assertIn("This phone took the save. What it has stored now matches this page.", words, case)
+            self.assertNotRegex(words, DOUBT, case)
+            self.assertEqual(self.keys_on(tab.stored), [], f"{case}: the key is off the phone")
+            self.assertEqual(files_in(tab.stored), files_in(tab.keep), case)
+            for look in ("home", "key"):
+                self.assertNotRegex(tab.words(look), DOUBT, f"{case}: {look}")
+            self.assertIn("took the page's last save", tab.words("about"), case)
+
+    def test_a_refused_remember_is_not_called_remembered_and_can_be_tried_again(self):
+        tab = self.tab()
+        tab.connect_and_read()
+        tab.refuse = True
+        out = tab.send("key_remember")
+        words = text_of(out["html"])
+        self.assertIn("This phone did not save that change, so it may be gone after a reload.", words)
+        self.assertIn("Meant to be saved on this phone, together with your bank history. But the phone did not take the last save", words)
+        self.assertNotIn("are now saved on this phone", words)
+        self.assertNotIn("may still be stored", words, "the key only moved: nothing was being taken off the phone")
+        self.assertEqual(files_in(tab.stored), ["hold/simplefin_access", phone.NOTE], "the phone still holds the key as before")
+        tab.refuse = False
+        words = tab.words("save_again")
+        self.assertIn("Saved on this phone, together with your bank history.", words)
+        self.assertEqual(simplefin.load_access(tab.stored / "bank" / "data"), phone_bank.KEY)
+        self.assertNotIn("hold/simplefin_access", files_in(tab.stored))
+        self.assertIn("Subscriptions found", self.tab().words("bank"))
+
+    def test_one_refusal_does_not_switch_saving_off_for_the_rest_of_the_visit(self):
+        tab = self.tab()
+        tab.refuse = True
+        self.assertIs(tab.send("connect", {"key": phone_bank.KEY})["saved"], False)
+        self.assertRegex(tab.words("about"), DOUBT)
+        tab.refuse = False
+        words = tab.words("key_remember")
+        self.assertIn("Your key and your bank history are now saved on this phone.", words)
+        self.assertEqual(simplefin.load_access(tab.stored / "bank" / "data"), phone_bank.KEY)
+        self.assertIn("took the page's last save", tab.words("about"))
+
+    def test_a_save_that_works_puts_the_doubt_to_rest(self):
+        tab = self.tab()
+        tab.connect_and_read(remember="on")
+        self.assertIs(tab.send("key_forget")["saved"], True)
+        self.assertEqual(self.keys_on(tab.stored), [])
+        # A later save is refused. The key went off the phone before that, so nothing says it may still be there.
+        tab.refuse = True
+        words = tab.words("save_again")
+        self.assertIn("This phone did not save that change, so it may be gone after a reload.", words)
+        self.assertNotIn("may still be stored", words)
+        self.assertIn("This phone did not take the page's last save", tab.words("key"))
+
+    def test_while_a_save_has_not_gone_through_every_screen_about_the_key_says_so(self):
+        for form in ({}, {"remember": "on"}):
+            tab = self.tab(self.root / ("kept" if form else "held"))
+            tab.connect_and_read(**form)
+            tab.refuse = True
+            self.assertIs(tab.send("accounts")["saved"], False)
+            for look in ("home", "bank", "key", "about"):
+                out = tab.send(look)
+                self.assertTrue(out["ok"], tab.page.last_error)
+                words = text_of(out["html"])
+                self.assertRegex(words, DOUBT, f"{form} {look}")
+                for untrue in ("This phone is holding it for now", "This phone is holding it until",
+                               "Saved on this phone, together with your bank history.", "took the page's last save"):
+                    self.assertNotIn(untrue, words.replace("did not take the page's last save", ""), f"{form} {look}")
+            self.assertIn('data-cmd="key">Key and data</button>', tab.send("home")["html"], "the first screen leads to the button")
+
+    def test_at_the_start_a_refused_save_is_told_to_someone_with_something_here(self):
+        tab = self.tab()
+        tab.connect_and_read(remember="on")
+        again = Tab(self.root, claims=self.claims, fetches=self.fetches)
+        self.assertNotRegex(text_of(again.first["html"]), DOUBT)
+        # The same phone, refusing from the first moment. Tab saves at the start, so the refusal is set up by hand.
+        refusing = Tab.__new__(Tab)
+        refusing.stored, refusing.keep, refusing.session = again.stored, again.keep, again.session
+        shutil.rmtree(self.root / "page")
+        shutil.copytree(refusing.stored, refusing.keep)
+        refusing.can_save, refusing.refuse, refusing.asking = True, True, []
+        refusing.page = phone.Phone(refusing.keep, refusing.session, claimer=phone_bank.claimer(self.claims), fetcher=phone_bank.fetcher(self.fetches))
+        first = refusing.send("start", {"protected": True, "today": BANK_DAY})
+        self.assertTrue(first["home"])
+        self.assertIn("This phone did not take the page's last save, so what it has stored may not match what this page shows.", text_of(first["html"]))
+        # Someone new, with nothing here but the count of visits, is not troubled with it on the first screen.
+        new = Tab.__new__(Tab)
+        new.stored, new.keep, new.session = self.root / "new" / "phone", self.root / "new" / "page" / "keep", self.root / "new" / "page" / "session"
+        new.can_save, new.refuse, new.asking = True, True, []
+        new.page = phone.Phone(new.keep, new.session)
+        first = new.send("start", {"protected": True, "today": BANK_DAY})
+        self.assertTrue(first["home"])
+        self.assertNotRegex(text_of(first["html"]), DOUBT)
+        self.assertRegex(new.words("about"), DOUBT)
+
+    def test_what_simplefin_said_is_still_shown_when_the_phone_refuses_the_save(self):
+        tab = self.tab()
+        tab.refuse = True
+        out = tab.send("connect", {"token": NOT_A_TOKEN})
+        self.assertEqual(out["title"], "Connect my banks", "there is no key here to look after, so the boxes come back")
+        words = text_of(out["html"])
+        self.assertIn("SimpleFIN says this setup token was already used or doesn't exist.", words)
+        self.assertIn("This phone did not save that change", words)
+        self.assertIn('name="token"', out["html"])
+        # With a key in the page, the screen about the key goes up, and still carries SimpleFIN's words.
+        other = Tab(self.root / "other", fetcher=unreachable)
+        other.send("connect", {"key": phone_bank.KEY})
+        other.refuse = True
+        out = other.send("accounts")
+        self.assertEqual(out["title"], "Key and data")
+        self.assertIn(UNREACHABLE, text_of(out["html"]))
+
+    def test_a_page_that_could_not_open_its_storage_does_not_speak_for_the_phone(self):
+        tab = self.tab(can_save=False)
+        tab.send("connect", {"key": phone_bank.KEY})
+        words = tab.words("key")
+        self.assertIn("Only in this page's memory. The page forgets it when you close it.", words)
+        self.assertNotIn("gone from this phone", words)
+        words = tab.words("key_forget")
+        self.assertIn("The key is forgotten in this page. The page could not open its storage on this phone this time, so it "
+                      "cannot tell if an earlier visit saved anything here. To be sure, clear this site's data in the browser's "
+                      "settings.", words)
+        self.assertNotIn("The key is forgotten on this phone.", words)
+        words = tab.words("erase_go")
+        self.assertIn("Everything in this page's memory is erased.", words)
+        self.assertNotIn("Everything this page had saved on this phone is erased.", words)
+        self.assertNotRegex(words + tab.words("key"), DOUBT, "nothing was refused: there was nowhere to save")
+        self.assertIn("could not open its storage on this phone", tab.words("about"))
+
+    # ------------------------------------------------------------ the day's count of requests
+
+    def watched(self, root: Path) -> tuple[Tab, list]:
+        """A page whose every request to SimpleFIN first notes what the phone had counted at that moment."""
+        seen: list = []
+        claim, fetch = phone_bank.claimer(self.claims), phone_bank.fetcher(self.fetches)
+        stored = root / "phone"
+
+        def claimer(token):
+            seen.append(note_on(stored).get("asked"))
+            return claim(token)
+
+        def fetcher(*args, **kwargs):
+            seen.append(note_on(stored).get("asked"))
+            return fetch(*args, **kwargs)
+
+        return Tab(root, claimer=claimer, fetcher=fetcher), seen
+
+    def test_each_request_is_counted_on_the_phone_before_it_leaves(self):
+        tab, seen = self.watched(self.root)
+        tab.connect_and_read()    # one token, one list of accounts, two pieces of history
+        self.assertEqual(seen, [counted(1), counted(2), counted(4), counted(4)],
+                         "a sync that may send two requests has both on the phone before the first one goes")
+        self.assertEqual(note_on(tab.stored)["asked"], counted(4))
+        self.assertEqual(tab.asking, [False, True, True, True], "and the screen is told each time that a request may be on its way")
+        # A later sync asks for one piece. Two are counted before it goes, and the one not sent comes off again.
+        with phone.closing(db.connect(tab.session / "bank" / "data" / phone.DATABASE)) as conn:
+            db.set_meta(conn, "simplefin_last_sync", "2026-11-30T08:00:00")
+            conn.commit()
+        self.assertIn("Nothing new since the last sync.", tab.words("sync"))
+        self.assertEqual(seen[4:], [counted(6)])
+        self.assertEqual(note_on(tab.stored)["asked"], counted(5), "on the phone too")
+        # A sync that is too soon sends nothing, and leaves the count where it was.
+        self.assertIn("Synced a few minutes ago.", tab.words("sync"))
+        self.assertEqual(len(seen), 5)
+        self.assertEqual(note_on(tab.stored)["asked"], counted(5))
+        self.assertEqual(note_on(tab.keep)["asked"], counted(5))
+        # A page closed while a request was on its way had counted it already: the next visit starts from what the phone has.
+        self.assertEqual(self.tab().page._asked()[1], 5)
+
+    def test_nothing_is_counted_for_what_sends_nothing(self):
+        tab = self.tab()
+        for cmd, args in (("home", {}), ("bank", {}), ("connect", {}), ("connect", {"key": phone_bank.KEY}), ("key", {}),
+                          ("key_copy", {}), ("key_remember", {}), ("key_unremember", {}), ("about", {}), ("erase", {})):
+            self.assertTrue(tab.send(cmd, args)["ok"], f"{cmd}: {tab.page.last_error}")
+        self.assertEqual(tab.asking, [False] * 11, "the start, and each of those")
+        self.assertNotIn("asked", note_on(tab.stored))
+        self.assertEqual((self.claims, self.fetches), ([], []))
+        # Where the page's rules are not on, nothing is sent, so nothing is counted.
+        off = Tab(self.root / "off", claims=self.claims, fetches=self.fetches, protected=False)
+        off.send("connect", {"token": phone_bank.TOKEN})
+        self.assertEqual((off.asking, note_on(off.stored).get("asked"), self.claims), ([False, False], None, []))
+
+    def test_the_limit_holds_when_requests_are_counted_ahead(self):
+        tab = self.tab()
+        tab.send("connect", {"key": phone_bank.KEY, "remember": "on"})
+        for _ in range(phone.ASKS_A_DAY):
+            self.assertEqual(tab.send("accounts")["title"], "Your accounts")
+        self.assertEqual(len(self.fetches), phone.ASKS_A_DAY)
+        self.assertEqual(note_on(tab.stored)["asked"], counted(phone.ASKS_A_DAY))
+        self.assertIn("That is enough checks for today.", tab.words("accounts"))
+        self.assertIs(tab.asking[-1], False, "nothing is on its way")
+        self.assertIn("That is enough checks for today.", tab.words("connect", {"token": phone_bank.TOKEN}))
+        self.assertEqual((self.claims, len(self.fetches)), ([], phone.ASKS_A_DAY), "nothing more is asked, and a token is not spent")
+        self.assertEqual(note_on(tab.stored)["asked"], counted(phone.ASKS_A_DAY))
+        self.assertIn("That is enough checks for today.", self.tab().words("accounts"), "after a reload too")
+        self.assertEqual(len(self.fetches), phone.ASKS_A_DAY)
+
+    def test_a_sync_that_would_pass_the_limit_stops_at_it(self):
+        root = self.root / "nearly"
+        (root / "phone").mkdir(parents=True)
+        (root / "phone" / phone.NOTE).write_text(json.dumps({"visits": 3, "last": BANK_DAY, "asked": counted(phone.ASKS_A_DAY - 2)}), encoding="utf-8")
+        tab = self.tab(root)
+        tab.send("connect", {"key": phone_bank.KEY})
+        tab.send("accounts")                       # one left for today
+        words = tab.words("accounts_save", {})     # the first sync wants two pieces of history
+        self.assertIn("That is enough checks for today.", words)
+        self.assertEqual(len(self.fetches), 2, "the list of accounts and one piece: the second piece was not asked for")
+        self.assertEqual(note_on(tab.stored)["asked"], counted(phone.ASKS_A_DAY))
+
+    def test_the_count_reaches_the_phone_with_the_next_save_that_works(self):
+        tab, seen = self.watched(self.root)
+        tab.send("connect", {"key": phone_bank.KEY})
+        tab.refuse = True
+        tab.send("accounts")    # one request. The phone took neither the count nor what came back.
+        self.assertEqual(seen, [None])
+        self.assertNotIn("asked", note_on(tab.stored))
+        self.assertEqual(note_on(tab.keep)["asked"], counted(1), "the page still has it")
+        tab.refuse = False
+        tab.send("accounts")
+        self.assertEqual(seen[1:], [counted(2)], "both are on the phone before the second request goes")
+        self.assertEqual(note_on(tab.stored)["asked"], counted(2))
+
+    def test_erasing_takes_the_count_off_the_phone_and_the_open_page_still_keeps_it(self):
+        tab = self.tab()
+        tab.send("connect", {"key": phone_bank.KEY})
+        for _ in range(phone.ASKS_A_DAY):
+            tab.send("accounts")
+        tab.send("erase_go")
+        self.assertEqual(files_in(tab.stored), [], "everything is off the phone, the count with it")
+        tab.send("connect", {"key": phone_bank.KEY})
+        self.assertIn("That is enough checks for today.", tab.words("accounts"), "the page that asked still knows")
+        # A reload after erasing starts the count again. The screens and the docs say the limit is that kind of limit.
+        again = self.tab()
+        again.send("connect", {"key": phone_bank.KEY})
+        self.assertEqual(again.send("accounts")["title"], "Your accounts")
+
+    # ------------------------------------------------------------ the gap between two syncs
+
+    def test_the_gap_between_syncs_holds_within_a_visit_whatever_remember_says(self):
+        tab = self.tab()
+        tab.connect_and_read()    # Remember is off
+        asked = len(self.fetches)
+        for cmd in ("sync", "key_remember", "sync", "key_unremember", "sync"):
+            words = tab.words(cmd)
+            if cmd == "sync":
+                self.assertIn("Synced a few minutes ago.", words)
+        self.assertEqual(len(self.fetches), asked, "nothing was asked of SimpleFIN")
+        # With Remember on, it holds across a reload too: the time of the last sync is saved with the history.
+        tab.send("key_remember")
+        self.assertIn("Synced a few minutes ago.", self.tab().words("sync"))
+        self.assertEqual(len(self.fetches), asked)
+
+    def test_with_remember_off_a_reload_empties_the_history_and_the_time_of_the_last_sync_with_it(self):
+        tab = self.tab()
+        tab.connect_and_read()
+        asked = len(self.fetches)
+        again = self.tab()    # the key was being held, so it is here. The history was only in the page.
+        self.assertEqual(again.send("bank")["title"], "Your accounts")
+        words = again.words("accounts_save", {})
+        self.assertNotIn("Synced a few minutes ago.", words)
+        self.assertIn("new transactions.", words)
+        self.assertEqual(len(self.fetches), asked + 3, "the accounts and the history are read again")
+        self.assertEqual(note_on(again.stored)["asked"], counted(7), "and each of those requests is in the day's count")

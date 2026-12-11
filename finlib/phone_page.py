@@ -63,21 +63,52 @@ NOT_ENFORCED = ("This browser is not applying this page's safety rules. You can 
                 "still sends them nowhere, but the browser is not enforcing that here. Bank sync is switched off.")
 NOT_CHECKED = ("The page could not check its safety rules in this browser, so bank sync is switched off. "
                "Reload the page to check again.")
+UNSAVED = "This phone did not take the page's last save, so what it has stored may not match what this page shows. Try saving again."
 USERNAME = "SimpleFIN key"    # the name a password manager files the key under. The one value a box on a screen may carry.
+# What the phone may still hold after it refused a save that was taking something off it (Phone._left).
+# "old key": the page has a key now, and the one the phone may still hold is another.
+LEFT = {"key": "Your key", "key and history": "Your key and your bank history", "history": "Your bank history",
+        "old key": "The key you had here before", "old key and history": "The key you had here before and your bank history",
+        "something": "Something this page saved"}
+TRY_OR_CLEAR = "Try saving again, or clear this site's data in the browser's settings."
+# The browser refused the page the lock that makes it the only open tab (phone/app.js). A browser set to block a
+# site's data does that. Without the lock the page keeps nothing on this phone for the whole visit.
+NOT_KEPT = "This browser is not letting the page keep anything on this phone"
+NOT_KEPT_WHY = ("What it refused is the page's check that it is open in one tab only, and the page saves nothing "
+                "without that check. A browser set to block this site's data does that.")
+
+
+def _left_words(bank: dict) -> str:
+    """While the phone has not taken a save: what may still be stored on it that this page has removed. Or nothing."""
+    left = bank.get("left")
+    return f"{LEFT[left]} may still be stored on this phone until a save works. {TRY_OR_CLEAR}" if left in LEFT else ""
+
+
+def _try_again() -> str:
+    return _button("Try saving again", "save_again", busy="Saving…")
 
 
 def home(info: dict, notice: str = "") -> str:
     said = f'<p class="notice" role="status">{escape(notice)}</p>' if notice else ""
     protected = info.get("protected")
     unsafe = "" if protected is True else f'<p class="notice">{escape(NOT_ENFORCED if protected is False else NOT_CHECKED)}</p>'
+    if info.get("alone") is False:
+        unsafe += (f'<p class="notice">{escape(NOT_KEPT)}, so on this visit nothing is saved here. '
+                   "“About this page and your data”, at the bottom of this screen, says more.</p>")
     bank = info.get("bank") or {}
     mine = bool(bank.get("connected") or bank.get("history"))    # someone with their banks here gets their money first
+    # The phone refused a save. That is said here only where something of the person's hangs on it: a key, bank
+    # history, or something they asked to have removed. The About screen says it in every case.
+    doubt = ""
+    if bank.get("unsaved") and (mine or bank.get("left")):
+        doubt = (f'<p class="notice">{escape(_left_words(bank) or UNSAVED)} '
+                 "“Key and data”, at the bottom of this screen, has the button.</p>")
     # Where bank sync is switched off, its card already points at the computer.
     computer = "" if protected is not True and not mine else _link_button("What still needs a computer", "computer") + " "
     return (
         '<header><h1>Money Check</h1>'
         '<p class="muted">Find the subscriptions, bills and fees in your bank files. Free, and it runs on this phone.</p>'
-        + ('<p class="demo">Test version</p>' if info.get("test") else "") + "</header>" + unsafe + said
+        + ('<p class="demo">Test version</p>' if info.get("test") else "") + "</header>" + unsafe + said + doubt
         + (_bank_card(info) if mine else "") +
         '<section class="card"><h2>See it with made-up data</h2>'
         '<p class="muted">A made-up year of bank and card files, so you can see what it finds first.</p>'
@@ -97,7 +128,8 @@ def home(info: dict, notice: str = "") -> str:
         'for example that "ACME PROPERTY" is your rent. The computer version has an example, config.example/rules.json.</p></details>'
         "</section>"
         + ("" if mine else _bank_card(info)) +
-        '<p class="foot">' + computer + _link_button("About this page and your data", "about") + "</p>")
+        '<p class="foot">' + computer + (_link_button("Key and data", "key") + " " if doubt else "")
+        + _link_button("About this page and your data", "about") + "</p>")
 
 
 def _bank_card(info: dict) -> str:
@@ -106,6 +138,10 @@ def _bank_card(info: dict) -> str:
     if bank.get("connected") or bank.get("history"):
         if bank.get("connected"):
             said = "Your accounts are connected through SimpleFIN."
+        elif bank.get("remembered") and bank.get("unsaved"):
+            # What the phone has is not known just now, so this speaks for the page only.
+            said = ("Your bank history is meant to be saved on this phone. The page has no key now, so it cannot be "
+                    "brought up to date yet.")
         elif bank.get("remembered"):
             said = "Your bank history is saved on this phone. The key is not, so it cannot be brought up to date yet."
         else:
@@ -211,7 +247,7 @@ def _seconds(ms: int) -> str:
 
 def about(info: dict, *, ready_ms: int | None = None, look_ms: int | None = None) -> str:
     """`ready_ms` and `look_ms` are what the page measured on this visit: how long it took to start, and the last look."""
-    protected, storage = info.get("protected"), info.get("storage")
+    protected, storage, visits = info.get("protected"), info.get("storage"), int(info.get("visits") or 0)
     speed = []
     if ready_ms:
         speed.append(f"This time the page was ready {_seconds(ready_ms)} after it was opened.")
@@ -227,13 +263,26 @@ def about(info: dict, *, ready_ms: int | None = None, look_ms: int | None = None
     else:
         safety = ("The page could not check whether this browser is applying its safety rules. Reload the page to check "
                   "again. Bank sync stays switched off until the check passes.")
-    if storage == "kept":
-        saving = f"This phone kept a note from an earlier visit (visit {int(info.get('visits') or 0)}), so saving works here."
+    # How saving stands now, on this visit. Not a promise about the next save.
+    if info.get("alone") is False:
+        saving = (f"{NOT_KEPT}, so on this visit the page is saving nothing here. {NOT_KEPT_WHY} "
+                  "What the page has stays in its memory, and is gone when you close it.")
+    elif not info.get("reach"):
+        saving = ("On this visit the page could not open its storage on this phone, so it is saving nothing here. "
+                  "Private browsing can do that.")
+    elif info.get("unsaved"):
+        saving = ("This phone did not take the page's last save, so what it has stored may not match what the page shows. "
+                  "“Key and data” has a button to try again.")
+    elif storage == "kept":
+        saving = ((f"This phone kept a note from an earlier visit (visit {visits}), and it " if visits else "This phone ")
+                  + "took the page's last save.")
     elif storage == "first":
         saving = ("This looks like a first visit, or the phone cleared what the page had saved. "
-                  "Safari can do that after a week unused.")
+                  "Safari can do that after a week unused. The phone took the page's last save.")
     else:
-        saving = "This browser will not let the page save anything. Private browsing does that."
+        saving = ("The note this page keeps on this phone could not be read. So on this visit the page saves no new key "
+                  "and no count here. What an earlier visit saved is still stored, and the page still uses it.")
+    asks = int(info.get("asks_a_day") or 0)
     repo = info["repo"]
     version = " · ".join(v for v in (info.get("version"), (info.get("commit") or "")[:7]) if v)
     return ('<p class="topbar">' + _button("Back", "home", quiet=True) + "</p>"
@@ -253,7 +302,11 @@ def about(info: dict, *, ready_ms: int | None = None, look_ms: int | None = None
             "should live. A token works once, and a reload must not lose the only key.</li>"
             "<li>Safari can erase what a page saved after a week unused. Keep your key somewhere of your own as well.</li>"
             "<li>The page also keeps one small note: how many times it was opened here, the date of the last time, "
-            "how many times it asked SimpleFIN today, and whether a key was ever used here.</li></ul>"
+            "how many times it asked SimpleFIN today, and whether a key was ever used here.</li>"
+            + (f"<li>The page stops after {asks} requests to SimpleFIN in a day. That count is a courtesy, kept in the note "
+               "on this phone: it starts again in a private window, or when the page is reloaded after “Erase everything”. "
+               "SimpleFIN keeps its own limit.</li>"
+               if asks else "") + "</ul>"
             + _button("Key and data", "key", quiet=True) + "</section>"
             + ('<section class="card"><h2>Speed on this phone</h2>' + "".join(f"<p>{escape(line)}</p>" for line in speed)
                + '<p class="muted small">Measured by this page on this visit. It is not saved or sent.</p></section>' if speed else "") +
@@ -293,12 +346,16 @@ def _simplefin_link(label: str) -> str:
 
 def _remember_box(bank: dict) -> str:
     if not bank.get("can_save"):
+        if bank.get("alone") is False:
+            return (f'<p class="muted small">{escape(NOT_KEPT)} (blocking this site\'s data does that), so it cannot '
+                    "remember your key.</p>")
         return ('<p class="muted small">This browser will not let the page save anything (private browsing does that), '
                 "so it cannot remember your key.</p>")
     return ('<label class="check"><input type="checkbox" name="remember"' + (" checked" if bank.get("remembered") else "")
             + "> <span>Remember on this phone</span></label>"
             '<p class="muted small">Off: your key and your bank history stay in this page\'s memory and are gone when you '
-            "close it. On: both are saved on this phone, without extra encryption, so anyone who can open this browser "
+            "close it. One exception: a key from a setup token is held on this phone until you say where it should live. "
+            "On: both are saved on this phone, without extra encryption, so anyone who can open this browser "
             "on your unlocked phone can use them.</p>")
 
 
@@ -306,7 +363,13 @@ def _key_card(bank: dict) -> str:
     """Where the key is, while nobody has decided where it should live. Nothing when that is settled."""
     if not bank.get("connected") or bank.get("remembered") or not (bank.get("held") or bank.get("loose")):
         return ""
-    if bank.get("held"):
+    if bank.get("held") and bank.get("unsaved"):
+        where = ("A setup token works once, so this key is the only one you will get for it. This phone is meant to be "
+                 "holding it for now, but it did not take the last save, so the key may be only in this page's memory. "
+                 "Copy it somewhere safe before you close this page.")
+        buttons = (_copy_button() + _try_again() + _button("Remember on this phone", "key_remember")
+                   + _button("I saved it myself. Stop holding it.", "key_saved", quiet=True))
+    elif bank.get("held"):
         where = ("A setup token works once, so this key is the only one you will get for it. This phone is holding it "
                  "for now, so that a reload cannot lose it. Choose where it lives:")
         buttons = (_button("Remember on this phone", "key_remember") + _copy_button()
@@ -342,8 +405,9 @@ def connect(info: dict, notice: str = "") -> str:
         '<label class="field"><span>Setup token</span>'
         '<input type="text" name="token" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"></label>'
         + _remember_box(bank) + '<button type="submit" class="btn">Connect</button></form>'
-        '<p class="muted small">After you tap Connect, keep this page open until it says Connected. If the token ends up '
-        "used and no key arrived, switch that connection off at SimpleFIN and make a new token.</p></section>")
+        '<p class="muted small">After you tap Connect, keep this page open until it answers. While it waits for SimpleFIN '
+        "it does not offer to stop, because closing or reloading the page then can leave the token used with no key "
+        "to show for it. If that happens, switch that connection off at SimpleFIN and make a new token.</p></section>")
     key = (
         '<section class="card"><h2>Been here before</h2>'
         '<p class="muted">Paste the key this page gave you last time, or let your phone\'s passwords fill it in.</p>'
@@ -497,32 +561,53 @@ def money(info: dict, state: dict, mine: list[dict], found: dict | None, why: st
             '<section class="card"><h2>Key and data</h2>'
             '<p class="muted small">Where your key is, how to forget it, and how to erase everything here.</p>'
             + _button("Key and data", "key", quiet=True) + "</section>")
-    return (_top() + head + _notice(notice) + _key_card(bank) + _messages(state.get("messages") or [])
+    # The phone refused a save. The card for a held key says so itself. Without that card, this line does.
+    doubt = ""
+    if bank.get("unsaved") and not _key_card(bank):
+        doubt = f'<p class="notice">{escape(_left_words(bank) or UNSAVED)} “Key and data”, below, has the button.</p>'
+    return (_top() + head + _notice(notice) + doubt + _key_card(bank) + _messages(state.get("messages") or [])
             + _balances(state, mine) + sync + inner + last)
 
 
 def key(info: dict, notice: str = "") -> str:
     bank = info.get("bank") or {}
+    # While the phone has not taken a save (unsaved), nobody knows what it holds. So the words then say what the page
+    # meant to keep there, that it may not be there, and what may still be there that the page has removed.
+    unsaved, left = bool(bank.get("unsaved")), _left_words(bank)
+    key_left = "key" in (bank.get("left") or "")
+    doubt = left
     if not bank.get("connected"):
         where = "This page has no key now."
-    elif bank.get("remembered") and not bank.get("can_save"):
-        where = ("It was meant to be saved on this phone, but the phone did not take the last save. Copy the key somewhere "
-                 "safe: it may be gone after a reload.")
+    elif bank.get("remembered") and unsaved:
+        where = ("Meant to be saved on this phone, together with your bank history. But the phone did not take the last "
+                 "save, so the key may be only in this page's memory. Copy it somewhere safe, then try saving again.")
     elif bank.get("remembered"):
         where = ("Saved on this phone, together with your bank history. They are stored without extra encryption: anyone "
                  "who can open this browser on your unlocked phone can use them.")
+    elif bank.get("held") and unsaved:
+        where = ("This phone is meant to be holding it until you choose where it lives. But the phone did not take the "
+                 "last save, so the key may be only in this page's memory. Copy it somewhere safe, then try saving again.")
     elif bank.get("held"):
         where = "This phone is holding it until you choose where it lives."
     elif bank.get("loose"):
         where = ("Only in this page's memory, and the page cannot save it here. Copy it somewhere safe before you close "
                  "this page: a setup token works once, so there is no second key.")
+    elif not bank.get("reach"):
+        where = "Only in this page's memory. The page forgets it when you close it."    # it cannot speak for the phone's storage
+    elif key_left:
+        where = "This page has it in its memory, and forgets it when you close the page."
     else:
         where = "Only in this page's memory. It is gone from this phone when you close the page."
+    if unsaved and not doubt and not (bank.get("connected") and (bank.get("remembered") or bank.get("held"))):
+        doubt = UNSAVED
     buttons = ""
     if bank.get("connected"):
         if not bank.get("remembered") and bank.get("can_save"):
             buttons += _button("Remember on this phone", "key_remember")
         buttons += _copy_button()
+    if unsaved:
+        buttons += _try_again()
+    if bank.get("connected"):
         if bank.get("held"):
             buttons += _button("I saved it myself. Stop holding it.", "key_saved", quiet=True)
         if bank.get("remembered"):
@@ -530,7 +615,8 @@ def key(info: dict, notice: str = "") -> str:
         buttons += _button("Forget the key on this phone", "key_forget", quiet=True)
     return (_top("bank" if bank.get("connected") or bank.get("history") else "home")
             + "<header><h1>Key and data</h1></header>" + _notice(notice)
-            + f'<section class="card"><h2>Your SimpleFIN key</h2><p>{escape(where)}</p>{buttons}'
+            + f'<section class="card"><h2>Your SimpleFIN key</h2><p>{escape(where)}</p>'
+            + (f"<p>{escape(doubt)}</p>" if doubt else "") + buttons
             + (KEY_STEPS if bank.get("connected") else "") + "</section>"
             '<section class="card"><h2>Switching it off for good</h2>'
             "<p>Forgetting the key here does not switch it off. To do that, sign in at SimpleFIN and delete this "
@@ -539,6 +625,54 @@ def key(info: dict, notice: str = "") -> str:
             '<section class="card"><h2>Erase everything</h2>'
             '<p class="muted">Removes the key, your bank history and every note this page saved on this phone.</p>'
             + _button("Erase everything…", "erase", quiet=True) + "</section>")
+
+
+def key_rescue(notice: str = "", *, held: bool = False, can_hold: bool = False, refused: bool = False) -> str:
+    """For a key SimpleFIN just gave, when something failed on the page after that. “Copy my key” takes the key from
+    the page's memory, so this screen has to be told only how saving stands:
+
+    held      the phone has the key, as far as the page can tell, so a reload finds it. What is done with it next
+              is chosen after that reload, on the usual screens.
+    can_hold  it has not, and the page can ask the phone to hold it (key_hold)
+    refused   the phone refused the last save, so that button says "again"
+
+    It names no button it does not have. When the phone will not copy, phone/app.js says so in its own words and
+    offers to show the key instead."""
+    start = "SimpleFIN gave this page a key, and then something went wrong on this page. "
+    once = " A setup token works once, so this is the only key you will get for it."
+    if held:
+        lines = [start + "This phone is holding the key, so a reload will find it." + once,
+                 "Copy it somewhere safe as well. Then reload this page to go on."]
+        buttons = _copy_button()
+        after = ""
+    else:
+        lines = [start + "The key is still in this page's memory, and it may be nowhere else." + once,
+                 "Copy it now and keep it somewhere safe, before you close or reload this page."]
+        buttons = _copy_button()
+        if can_hold and refused:
+            lines.append("This phone did not take the page's last save. “Try saving again” asks it once more to hold "
+                         "the key, so that a reload finds it.")
+            buttons += _button("Try saving again", "key_hold", busy="Saving…")
+        elif can_hold:
+            lines.append("“Hold it on this phone” asks this phone to keep the key for now, so that a reload finds it.")
+            buttons += _button("Hold it on this phone", "key_hold", busy="Saving…")
+        else:
+            lines.append("The page cannot put this key on this phone on this visit, so the copy you keep is the only one.")
+        buttons += _button("I saved it myself", "key_saved", quiet=True)
+        after = f'<p class="muted small">{KEY_AFTER}</p>'
+    return (_top() + "<header><h1>Copy your key now</h1></header>" + _notice(notice)
+            + '<section class="card"><h2>Save your key</h2>' + "".join(f"<p>{line}</p>" for line in lines) + buttons
+            + KEY_STEPS + after + "</section>")
+
+
+KEY_AFTER = "When you have it, reload this page and paste the key under “Been here before”."
+# The same screen with nothing in it that has to be worked out, for when the one above cannot be made
+# (Phone._rescue_screen). It has the one button that matters.
+KEY_RESCUE_SMALLEST = ("<header><h1>Copy your key now</h1></header>"
+                       '<section class="card"><h2>Save your key</h2>'
+                       "<p>Something went wrong on this page. Your SimpleFIN key is still in this page's memory, and it may be "
+                       "nowhere else. Copy it now and keep it somewhere safe, before you close or reload this page.</p>"
+                       + _copy_button() + f'<p class="muted small">{KEY_AFTER}</p></section>')
 
 
 def erase() -> str:

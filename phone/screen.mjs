@@ -11,7 +11,9 @@
 // (finlib/phone_page.py, links), so no link can carry anything off the page in its address.
 //
 // A SimpleFIN key is never part of a screen. The boxes a key or a setup token is typed into arrive empty: the one
-// thing a box may arrive holding is the fixed label a password manager files the key under.
+// thing a box may arrive holding is the fixed label a password manager files the key under. (When the browser will
+// not copy a key, phone/app.js shows it in a box of its own if its owner asks to see it. That box never comes
+// through here.)
 //
 // The list is plain JSON between its two marks: tests/test_phone.py reads it and checks every screen the program
 // makes against it, so a new screen that needs a new piece fails a test before it fails on a phone.

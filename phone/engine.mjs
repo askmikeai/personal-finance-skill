@@ -102,7 +102,10 @@ async function loadWatched(options, onBytes) {
 
 // rulesOn: what the page's check of its own rules found (worker.mjs). Unless it is true, the program sends nothing
 // to a bank, whatever it is asked.
-export async function startEngine({ base, say = () => {}, build = {}, pythonBytes = 0, rulesOn = false }) {
+// keep: false when the page could not make sure it is the only open tab (phone/app.js). Then the phone's storage is
+// not opened at all: nothing is read from it and nothing is written to it on this visit, so this tab cannot undo
+// what another one saved.
+export async function startEngine({ base, say = () => {}, build = {}, pythonBytes = 0, rulesOn = false, keep = true }) {
   let got = 0;
   let shown = -1;
   const pyodide = await loadWatched({ indexURL: new URL("pyodide/", base).href, stdout: () => {}, stderr: () => {} }, (bytes) => {
@@ -125,12 +128,14 @@ export async function startEngine({ base, say = () => {}, build = {}, pythonByte
   FS.mkdirTree("/keep");
   FS.mkdirTree("/session");
   let canSave = false;
-  try {
-    FS.mount(FS.filesystems.IDBFS, {}, "/keep");
-    await within(sync(FS, true), SAVE_WAIT);
-    canSave = true;
-  } catch {
-    canSave = false;   // private browsing, or storage switched off: the page still works, it just forgets
+  if (keep === true) {
+    try {
+      FS.mount(FS.filesystems.IDBFS, {}, "/keep");
+      await within(sync(FS, true), SAVE_WAIT);
+      canSave = true;
+    } catch {
+      canSave = false;   // private browsing, or storage switched off: the page still works, it just forgets
+    }
   }
 
   say("Loading the program…");

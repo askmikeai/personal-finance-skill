@@ -9,11 +9,25 @@ the page closes. The files a person picks stay in `session`, and so does every c
 Bank sync (SimpleFIN) keeps its files the way the computer version does, in a folder with config/ and data/ inside.
 That folder is in `session` unless the person said "Remember on this phone", and then it is in `keep`: the key and
 the bank history together. One thing is kept without being asked. A setup token works once, so the key SimpleFIN
-gives for it is held in `keep` until the person says where it goes, so that a reload cannot lose it.
+gives for it is held in `keep` until the person says where it goes, so that a reload cannot lose it. Until then it
+also stays in this page's own memory, whatever happens to the files.
 
 What `keep` always has is a small note: a count of visits, which shows whether saving works on this phone, how
 many times this phone asked SimpleFIN today, and whether a key was ever used here (so that someone coming back is
 shown the box for a key first, and someone new the box for a setup token).
+
+Saving. The page copies `keep` to the phone after every answer that says `save` (phone/worker.mjs). The screen in
+that answer is written as if the phone takes the save. When the phone refuses, the page asks for `not_saved` and
+shows that screen instead. From then until a save works, nobody can know what the phone has, so the screens say
+what may be only in this page's memory and what may still be stored on the phone. Nothing is given up in between.
+
+One open page at a time: phone/app.js sees to that, because each save makes the phone match the page that saved.
+A page that could not make sure of that saves nothing at all (`alone`, in start).
+
+When something fails. Phone.handle never raises: it answers with a few fixed words to show. One case is different.
+While a key SimpleFIN just gave may be nowhere but this page's memory, no failure of any command is answered with
+"reload the page", because a reload would lose a key that cannot be had twice. The screen that hands the key over
+goes up instead (_failed, _rescue_screen). The page does the same for a failure of its own (page_failed).
 """
 from __future__ import annotations
 
@@ -24,7 +38,7 @@ import sqlite3
 import tempfile
 import traceback
 from contextlib import closing
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 
 from . import accounts_setup, db, demo, look, phone_page, simplefin
@@ -56,6 +70,8 @@ NOT_A_KEY = "That isn't a SimpleFIN key. A key starts with https:// and has a lo
 ENOUGH = "That is enough checks for today. SimpleFIN allows about 24 a day, and your banks update about once a day."
 CANNOT_SAVE = "This browser will not let the page save anything, so it cannot remember."
 NOT_HELD = "This phone no longer holds your key. It stays in this page's memory until you close the page."
+KEY_KEPT_HERE = "The key stays in this page's memory until you close the page."
+KEY_LET_GO = "This page has let go of the new key. To use it here, connect with the copy you kept, under “Been here before”."
 REMEMBERED = "Your key and your bank history are now saved on this phone."
 NOT_REMEMBERED = ("Your key and your bank history are off this phone. They stay in this page's memory until you close it, "
                   "so keep the key somewhere of your own.")
@@ -63,10 +79,26 @@ KEY_FORGOTTEN = "The key is forgotten on this phone. To switch it off for good, 
 KEY_NOT_CLEARED = "The key could not be removed from this phone. Close this page, then clear this site's data in the browser's settings."
 ERASED = "Everything this page had saved on this phone is erased."
 NOT_ERASED = "Not everything could be erased. Close this page, then clear this site's data in the browser's settings."
+# Where the browser gave the page no storage on this visit, the page has not seen what an earlier visit saved, and
+# cannot change it. So forgetting and erasing there speak for this page's memory and no further.
+NOT_REACHED = ("The page could not open its storage on this phone this time, so it cannot tell if an earlier visit "
+               "saved anything here. To be sure, clear this site's data in the browser's settings.")
+KEY_FORGOTTEN_HERE = "The key is forgotten in this page. " + NOT_REACHED + " To switch the key off for good, turn it off at SimpleFIN too."
+ERASED_HERE = "Everything in this page's memory is erased. " + NOT_REACHED
+# The phone refused a save. The first is for when nothing was being taken off the phone, the second for when something was.
 NOT_SAVED = ("This phone did not save that change, so it may be gone after a reload. Check that the phone has free "
              "space and that this is not a private window, then try again.")
+STILL_STORED = "This phone would not save that change. {what} may still be stored on this phone. " + phone_page.TRY_OR_CLEAR
+SAVED_AGAIN = "This phone took the save. What it has stored now matches this page."
+COULD_NOT_HOLD = "The key could not be put on this phone. Copy it now, before you close or reload this page."
 BANK_COMMANDS = {"bank", "reconnect", "connect", "accounts", "accounts_save", "sync", "key", "key_copy", "key_saved",
-                 "key_remember", "key_unremember", "key_forget", "erase", "erase_go", "not_saved"}
+                 "key_remember", "key_unremember", "key_forget", "erase", "erase_go", "not_saved", "save_again", "count_ahead",
+                 "key_hold", "page_failed"}
+# The two things the page asks about a save it has just tried (phone/worker.mjs). Neither means that the phone took
+# the save before it, and no save follows either.
+ABOUT_A_SAVE = ("not_saved", "page_failed")
+# The most requests one sync can send: the longest look back, cut into the pieces SimpleFIN is asked for.
+SYNC_ASKS = len(simplefin._windows(date.min, date.min + timedelta(days=simplefin.MAX_SYNC_DAYS + 2)))
 
 
 def safe_name(name: str, n: int, used: set[str]) -> str:
@@ -95,12 +127,24 @@ class Phone:
         self._fetch_once = fetcher or simplefin.fetch
         self.proposed: list[dict] = []    # the rows of the screen that asks which accounts to read, as they were shown
         self.loose = False                # a key SimpleFIN just gave that is nowhere but this page's memory
+        self.fresh: str | None = None     # that key itself, from SimpleFIN's answer until its owner has put it somewhere
         self.asked = (None, 0)            # (day, requests to SimpleFIN that day), for a phone that cannot save the note
+        self.ahead = 0                    # requests counted before the command that may send them (count_ahead), not sent yet
+        self.reach = False                # the page can save to this phone at all on this visit. The page says so at the start.
+        self.unsaved = False              # the phone refused the last save, and none has worked since
+        self.phone: set[str] = set()      # the files the phone may be holding for this page: what it had after the last
+                                          # save that worked, and whatever a refused save since then tried to put there
+        self._sent: set[str] | None = None    # the files the last answer asked the phone to save, until it is known how that went
+        self._doubt: set[str] = set()     # "key", "history": what a refused save was taking off the phone. Kept until a save works.
+        self._other = {"key": False, "history": False}    # what is in that doubt is not what this page has now: the page's
+                                                          # own was forgotten, erased or replaced since
+        self._said = ""                   # what that answer had to say that was not about saving, such as SimpleFIN's own words
         self.incoming = self.session / "incoming"    # the page writes each picked file here, under a number
         self.files_dir = self.session / "files"
         self.work = self.session / "work"            # the look's own copies, while it works
-        self.info = {"repo": REPO, "commit": "", "version": "", "test": True,
-                     "protected": None, "storage": "off", "visits": 0, "banked": False, **(build or {})}
+        self.info = {"repo": REPO, "commit": "", "version": "", "test": True, "protected": None, "storage": "off",
+                     "reach": False, "unsaved": False, "alone": True, "visits": 0, "banked": False, "asks_a_day": ASKS_A_DAY,
+                     **(build or {})}
         self.today: date | None = None
         self.files: list[dict] = []       # [{"name": ..., "path": Path}], in the order they were picked
         self.rules: Path | None = None
@@ -110,7 +154,9 @@ class Phone:
                           "look_again": self._look_again, "forget": self._forget_command,
                           "computer": self._computer, "about": self._about,
                           "bank": self._bank, "reconnect": self._reconnect, "connect": self._connect,
-                          "not_saved": self._not_saved, "accounts": self._accounts,
+                          "not_saved": self._not_saved, "save_again": self._save_again, "count_ahead": self._count_ahead,
+                          "page_failed": self._page_failed, "key_hold": self._key_hold,
+                          "accounts": self._accounts,
                           "accounts_save": self._accounts_save, "sync": self._sync, "key": self._key_screen,
                           "key_copy": self._key_copy, "key_saved": self._key_saved, "key_remember": self._key_remember,
                           "key_unremember": self._key_unremember, "key_forget": self._key_forget,
@@ -119,27 +165,70 @@ class Phone:
     # ------------------------------------------------------------ the one way in
 
     def handle(self, cmd: str, args: dict | None = None) -> dict:
-        handler = self._commands.get(cmd)
-        if handler is None:
-            return {"ok": False, "error": UNKNOWN}
+        """One command in, one answer out. It never raises: whatever fails, the page gets an answer it can show."""
+        if cmd == "key_copy" and self.fresh:
+            # Handing over a key SimpleFIN just gave, from this page's memory, is the one thing that has to work
+            # whatever else is broken. It changes nothing, so it skips the bookkeeping around every other command:
+            # the next command does that.
+            return {"ok": True, "copy": self.fresh}
         try:
-            return {"ok": True, **handler(args if isinstance(args, dict) else {})}
+            return self._handle(cmd, args)
+        except Exception as exc:
+            # Something outside the command itself: settling what was saved, the count, the list of files.
+            self.last_error = "".join(traceback.format_tb(exc.__traceback__)) + type(exc).__name__
+            return self._failed(BROKEN_BANK)
+
+    def _handle(self, cmd: str, args: dict | None) -> dict:
+        handler = self._commands.get(cmd) if isinstance(cmd, str) else None
+        if handler is None:
+            return self._failed(UNKNOWN)
+        if cmd not in ABOUT_A_SAVE:
+            self._settle()    # the page has gone on to something else, so the phone took the last save
+            self._said = ""
+        try:
+            out = {"ok": True, **handler(args if isinstance(args, dict) else {})}
         except Exception as exc:
             if cmd in BANK_COMMANDS:
                 # Where it failed, without the error's own words: those can quote an address, and an address can hold a key.
                 self.last_error = "".join(traceback.format_tb(exc.__traceback__)) + type(exc).__name__
+                out = self._failed(BROKEN_BANK)
                 # Whatever it had written before it failed is still saved: a new key above all.
-                return {"ok": False, "error": BROKEN_BANK, "save": cmd != "not_saved"}
-            self.last_error = traceback.format_exc()
-            return {"ok": False, "error": BROKEN}
+                out["save"] = cmd not in ABOUT_A_SAVE
+            else:
+                # The error's own words are kept for the tests, as they can name what in a file broke a look. Not
+                # while this page has a key: then they could quote it.
+                where = "".join(traceback.format_tb(exc.__traceback__)) + type(exc).__name__
+                self.last_error = where if self._might_quote_a_key() else traceback.format_exc()
+                out = self._failed(BROKEN)    # nothing of bank sync was touched, so there is nothing to save
+        if cmd not in ("count_ahead", *ABOUT_A_SAVE) and self._give_back():
+            out["save"] = True    # so that the count on the phone is put right too
+        if cmd != "start" and not self.reach:
+            out.pop("save", None)    # a page that saves nothing on this visit asks for nothing to be saved
+        if out.get("save"):
+            self._sent = self._kept_files()
+        return out
+
+    def _failed(self, error: str) -> dict:
+        """The answer when something failed, whatever it was: a bank command, a look, the first screen, a command
+        this page does not know.
+
+        While a key SimpleFIN just gave may be nowhere but this page's memory, that answer is never "reload the
+        page": a reload would lose a key that cannot be had twice. The screen that hands the key over goes up
+        instead. `failed` tells the page that this screen is not the one the command was asked for."""
+        if self._key_only_here():
+            return {"ok": True, "failed": True, **self._rescue_screen()}
+        return {"ok": False, "error": error}
 
     def handle_json(self, cmd: str, args_json: str = "{}") -> str:
         """The same, with text on both sides: what the browser and Python pass each other most simply."""
         try:
             args = json.loads(args_json or "{}")
         except ValueError:
-            return json.dumps({"ok": False, "error": UNKNOWN})
-        return json.dumps(self.handle(cmd, args))
+            return json.dumps(self._failed(UNKNOWN))
+        try:
+            return json.dumps(self.handle(cmd, args))
+        except Exception:    # an answer that cannot be written as text
+            return json.dumps(self._failed(BROKEN_BANK))
 
     # ------------------------------------------------------------ helpers
 
@@ -148,6 +237,122 @@ class Phone:
 
     def _screen(self, html: str, title: str, **more) -> dict:
         return {"html": html, "title": title, **more}
+
+    # ------------------------------------------------------------ what the phone has saved
+
+    def _kept_files(self) -> set[str]:
+        """The names of the files in the folder the phone keeps, as that folder is in this page now."""
+        try:
+            return {f.relative_to(self.keep).as_posix() for f in self.keep.rglob("*") if f.is_file()}
+        except OSError:
+            return set()
+
+    def _saved(self, make, said: str = "") -> dict:
+        """An answer that asks the phone to save what this page now has. `make` writes its screen.
+
+        The screen is written as if the phone takes the save, so any doubt left by an earlier refusal is put aside
+        first. When the phone refuses this one too, the page asks for not_saved and shows that screen in its place.
+        `said` is what this screen tells that has nothing to do with saving. The other screen repeats it."""
+        self.unsaved = False
+        self._said = said
+        return {"save": True, **make()}
+
+    def _settle(self) -> None:
+        """The page asks for one thing at a time, and asks for not_saved straight after a save the phone refused.
+        So when it asks for anything else, the phone took the last save, and now holds what this page had then."""
+        if self._sent is not None and self.reach:
+            self.phone, self.unsaved = self._sent, False
+            self._no_doubt()    # the phone matches this page again
+        self._sent = None
+
+    @staticmethod
+    def _keys(names: set[str]) -> set[str]:
+        """Of these files, the ones that hold a key: wherever a key is kept, its file has the one name."""
+        return {name for name in names if name.rsplit("/", 1)[-1] == simplefin.ACCESS_FILE}
+
+    @classmethod
+    def _past(cls, names: set[str]) -> set[str]:
+        """Of these files, bank sync's own, other than a key: the accounts and the history."""
+        return {name for name in names - cls._keys(names) if name.startswith(BANK + "/")}
+
+    def _taken_off(self) -> set[str]:
+        """What the phone may hold that this page no longer keeps there, by the names of the files: "key",
+        "history", "something".
+
+        A key counts only when this page now keeps no key on the phone at all, and bank history only when it keeps
+        none there. A key that only moved, from being held to being remembered, was not taken off the phone."""
+        now = self._kept_files()
+        gone = self.phone - now
+        found = set()
+        if self._keys(gone) and not self._keys(now):
+            found.add("key")
+        if self._past(gone) and not self._past(now):
+            found.add("history")
+        if gone - self._keys(gone) - self._past(gone):
+            found.add("something")
+        return found
+
+    def _note_refused(self) -> None:
+        """The phone refused a save, or the page cannot tell. What that save was taking off the phone stays in
+        doubt from here until a save works, whatever is put in the same place meanwhile: the names of the files
+        cannot tell a new key from the one the phone may still have."""
+        self.unsaved = True
+        self.phone |= self._sent if self._sent is not None else self._kept_files()
+        self._sent = None
+        taken = self._taken_off()
+        self._doubt |= taken & {"key", "history"}
+        # Forgotten or erased, and not only moved into this page's memory: whatever this page gets next is another.
+        if "key" in taken and not self._has_key():
+            self._other["key"] = True
+        if "history" in taken and not self._has_past():
+            self._other["history"] = True
+
+    def _no_doubt(self) -> None:
+        """A save worked, so the phone has what this page has, and nothing else."""
+        self._doubt, self._other = set(), {"key": False, "history": False}
+
+    def _changes(self, *what: str) -> None:
+        """This page's key, or its history, is about to be dropped or replaced. If the phone may still hold one that
+        a refused save was taking off it, that one is from now on not what this page has."""
+        for one in what:
+            if one in self._doubt:
+                self._other[one] = True
+
+    def _has_key(self) -> bool:
+        return bool(self.fresh) or simplefin.is_connected(self.bank / "data")
+
+    def _might_quote_a_key(self) -> bool:
+        """True when this page has a key, or cannot tell."""
+        try:
+            return self._has_key()
+        except Exception:
+            return True
+
+    def _has_past(self) -> bool:
+        """True when this page has anything of bank sync's besides a key, on the phone or in its memory."""
+        try:
+            return any(f.is_file() and f.name != simplefin.ACCESS_FILE for f in self.bank.rglob("*"))
+        except OSError:
+            return True    # not known, so it is not called gone
+
+    def _left(self) -> str:
+        """While a save has not gone through: what the phone may still hold that this page took off it.
+        "key", "old key", "history", either key with " and history" after it, "something", or "" for nothing.
+
+        What a refused save was taking off the phone stays in doubt until a save works (_note_refused). One thing
+        ends that doubt sooner: the same key, or the same history, being back in the folder the phone keeps, as
+        when "Stop remembering" is followed by "Remember". A key the page was given since then is not the same
+        key, and history read after an erase is not the same history, so those end nothing (_other). "old key"
+        says the first case: this page has a key now, and the one the phone may still hold is another."""
+        if not self.unsaved:
+            return ""
+        doubt = self._doubt | self._taken_off()
+        now = self._kept_files()
+        key = "key" in doubt and (self._other["key"] or not self._keys(now))
+        past = "history" in doubt and (self._other["history"] or not self._past(now))
+        if key:
+            return ("old key" if self._other["key"] and self._has_key() else "key") + (" and history" if past else "")
+        return "history" if past else "something" if "something" in doubt else ""
 
     def _read_note(self) -> dict:
         try:
@@ -267,7 +472,16 @@ class Phone:
                 self.today = date.fromisoformat(args["today"])
             except ValueError:
                 self.today = None
-        self.info["storage"], self.info["visits"] = self._note_visit(bool(args.get("can_save")))
+        # `alone`: the page made sure it is the only open tab of this site (phone/app.js). One that could not opens
+        # no storage and saves nothing, here as there, so that it can never undo what another tab saved.
+        self.info["alone"] = args.get("alone") is not False
+        # Whether the page can save to this phone at all on this visit, and what the phone gave back: the files it
+        # holds now, before this visit changes any.
+        self.reach = self.info["reach"] = bool(args.get("can_save")) and self.info["alone"]
+        self.phone = self._kept_files() if self.reach else set()
+        self.unsaved, self._sent = False, None
+        self._no_doubt()
+        self.info["storage"], self.info["visits"] = self._note_visit(self.reach)
         self._take_up_held_key()
         self.info["bank"] = self._bank_state()
         return self._screen(phone_page.home(self.info), "Money Check", home=True, save=self.info["storage"] != "off",
@@ -354,6 +568,7 @@ class Phone:
         def ms(value) -> int | None:    # what the page measured, or nothing: only a whole number under an hour is believed
             return value if type(value) is int and 0 < value < 3_600_000 else None
 
+        self.info["unsaved"] = self.unsaved    # how saving stands now, not how it stood when the page started
         return self._screen(phone_page.about(self.info, ready_ms=ms(args.get("ready_ms")), look_ms=ms(args.get("look_ms"))),
                             "About this page")
 
@@ -381,27 +596,88 @@ class Phone:
         connected = simplefin.is_connected(data)
         return {"connected": connected, "remembered": self.kept.is_dir(),
                 "held": simplefin.is_connected(self.hold), "loose": self.loose and connected, "history": self._history(),
-                "accounts": len(simplefin.my_accounts(config)), "can_save": self.info.get("storage") != "off"}
+                "accounts": len(simplefin.my_accounts(config)), "can_save": self.info.get("storage") != "off",
+                "alone": self.info.get("alone"),
+                # How saving stands: whether the page reaches the phone at all, whether the phone refused the last
+                # save, and what it may then still hold that this page has removed.
+                "reach": self.reach, "unsaved": self.unsaved, "left": self._left()}
 
     def _asked_today(self, asked) -> bool:
         return (isinstance(asked, dict) and asked.get("day") == self._today().isoformat()
                 and type(asked.get("n")) is int and asked["n"] >= 0)
 
-    def _count_ask(self) -> None:
-        """Called before every request to SimpleFIN. Raises when this phone has asked enough for one day."""
-        day = self._today().isoformat()
+    def _asked(self) -> tuple[dict, int]:
+        """The note, and how many requests to SimpleFIN are counted for today: the larger of what the note says
+        and what this page remembers (the note may have been erased, or may not be kept at all)."""
         note = self._read_note()
         saved = note["asked"]["n"] if self._asked_today(note.get("asked")) else 0
-        n = max(saved, self.asked[1] if self.asked[0] == day else 0)
-        if n >= ASKS_A_DAY:
-            raise SimpleFinError(ENOUGH)
-        self.asked = (day, n + 1)
+        return note, max(saved, self.asked[1] if self.asked[0] == self._today().isoformat() else 0)
+
+    def _set_asked(self, note: dict, n: int) -> None:
+        day = self._today().isoformat()
+        self.asked = (day, n)
         if self.info.get("storage") != "off":
             try:
                 self.keep.mkdir(parents=True, exist_ok=True)
-                (self.keep / NOTE).write_text(json.dumps({**note, "asked": {"day": day, "n": n + 1}}), encoding="utf-8")
+                (self.keep / NOTE).write_text(json.dumps({**note, "asked": {"day": day, "n": n}}), encoding="utf-8")
             except OSError:
                 pass    # the count in this page's memory still holds
+
+    def _count_ask(self) -> None:
+        """Called before every request to SimpleFIN. Raises when this phone has asked enough for one day."""
+        if self.ahead:
+            self.ahead -= 1    # counted before this command began, and saved on the phone by now (count_ahead)
+            return
+        note, n = self._asked()
+        if n >= ASKS_A_DAY:
+            raise SimpleFinError(ENOUGH)
+        self._set_asked(note, n + 1)
+
+    def _most_asks(self, cmd, args: dict) -> int:
+        """The most requests to SimpleFIN a command could send, as things stand. Only looks: nothing is changed."""
+        if self.info.get("protected") is not True:
+            return 0    # nothing is sent where the page's rules are not on
+        connected = simplefin.is_connected(self.bank / "data")
+        if cmd == "connect":
+            text = "".join(str(args.get("token") or args.get("key") or "").split())
+            return 1 if text and not text.lower().startswith("https://") else 0    # a token is traded. A key is only checked.
+        if cmd == "accounts":
+            return 1 if connected else 0
+        if cmd == "bank":
+            state = self._bank_state()
+            return 1 if state["connected"] and not state["accounts"] and not state["history"] else 0    # it goes on to the accounts
+        if cmd in ("sync", "accounts_save"):
+            return SYNC_ASKS if connected else 0
+        return 0
+
+    def _count_ahead(self, args: dict) -> dict:
+        """Count the requests a command could send before it runs. The page asks for this first, saves, and only
+        then runs the command (phone/worker.mjs). So the phone has counted a request before it leaves, and a page
+        that is closed or reloaded while one is on its way has still counted it. Whatever the command does not
+        send after all comes off the count again when it is done (handle).
+
+        Answers {"asks": how many were counted}. More than none also tells the page that a request may be on its
+        way while that command runs, so the page does not offer to stop then: that could lose a key."""
+        changed = self._give_back()    # counted ahead of a command that never came
+        its = args.get("args")
+        most = self._most_asks(args.get("cmd"), its if isinstance(its, dict) else {})
+        k = 0
+        if most:
+            note, n = self._asked()
+            k = max(0, min(most, ASKS_A_DAY - n))    # none when it is enough for today: the command says so itself
+            if k:
+                self._set_asked(note, n + k)
+                self.ahead, changed = k, True
+        return {"asks": k, **({"save": True} if changed and self.info.get("storage") != "off" else {})}
+
+    def _give_back(self) -> bool:
+        """Requests that were counted ahead and never sent come off the count again. True when there were any."""
+        k, self.ahead = self.ahead, 0
+        if not k:
+            return False
+        note, n = self._asked()
+        self._set_asked(note, max(0, n - k))
+        return True
 
     def _claim(self, token: str) -> str:
         self._count_ask()
@@ -431,6 +707,8 @@ class Phone:
 
     def _bank(self, args: dict, notice: str = "") -> dict:
         """The way in: whichever screen comes next for this phone."""
+        if self._stranded():
+            return self._rescue_screen(notice)
         state = self._bank_state()
         if not state["connected"]:
             return self._money(args, notice or NO_KEY) if state["history"] else self._connect_screen(notice)
@@ -485,11 +763,33 @@ class Phone:
         try:
             access = self._claim(text) if fresh else self._own_key(text)    # one request, never tried twice
         except SimpleFinError as exc:
-            return {"save": True, **self._connect_screen(str(exc))}
+            said = str(exc)
+            if not fresh:
+                return self._connect_screen(said)    # a key that is not one: nothing was sent, and nothing changed to save
+            return self._saved(lambda: self._connect_screen(said), said)
+        # A token is used up by now, so its key is the only one there will be. From this line until its owner has
+        # put it somewhere, it stays in this page's own memory, whatever happens to the files below. A key that was
+        # pasted in is its owner's already.
+        self.fresh = access if fresh else None
+        self._changes("key")
+        try:
+            self._put_away(access, fresh, bool(args.get("remember")))
+            self._note_banked()
+            return self._saved(self._connected_screen)
+        except Exception as exc:
+            if not fresh:
+                raise
+            # Something failed after SimpleFIN answered. The answer to that is never "reload and try again": the
+            # token cannot be tried again. It is a screen that still hands over the key (key_copy).
+            self.last_error = "".join(traceback.format_tb(exc.__traceback__)) + type(exc).__name__    # never its own words
+            return self._saved(self._rescue_screen)
+
+    def _put_away(self, access: str, fresh: bool, remember: bool) -> None:
+        """Put a key where bank sync works with it, and where the person said it should live."""
         can_save = self.info.get("storage") != "off"
         if fresh:
-            # The token is used up, so this key is the only one there will be. Before anything else is done with
-            # it, it goes where a reload will find it: whatever fails after this line, the key is not lost.
+            # Before anything else is done with it, a new key goes where a reload will find it: whatever fails
+            # after this, the phone is asked to keep it.
             self.loose = True
             if can_save:
                 try:
@@ -499,7 +799,7 @@ class Phone:
                     pass    # nowhere to hold it: the screens say to copy it before closing the page
         # The box on the form is the whole of the choice: ticked, the key and the history live on this phone.
         # Not ticked, they live in this page's memory, also when they were on the phone before.
-        if args.get("remember") and can_save:
+        if remember and can_save:
             self._to_phone()
         else:
             self._to_memory()
@@ -510,23 +810,107 @@ class Phone:
         elif self.kept.is_dir():
             shutil.rmtree(self.hold, ignore_errors=True)    # it is on the phone with the history now
             self.loose = False
-        self._note_banked()
+
+    def _connected_screen(self) -> dict:
         self.info["bank"] = self._bank_state()
-        return {"save": True, "next": {"cmd": "accounts", "busy": "Reading your accounts…"},
+        return {"next": {"cmd": "accounts", "busy": "Reading your accounts…"},
                 **self._screen(phone_page.connected(self.info), "Connected")}
 
+    def _stranded(self) -> bool:
+        """True while a key SimpleFIN just gave is in this page's memory and is not the key bank sync works with:
+        something failed before it could be put away (connect)."""
+        if not self.fresh:
+            return False
+        try:
+            return simplefin.load_access(self.bank / "data") != self.fresh
+        except Exception:
+            return True
+
+    def _rescue_screen(self, notice: str = "") -> dict:
+        """The screen that hands over a key SimpleFIN just gave, when something failed after that. Its “Copy my key”
+        takes the key from this page's memory (key_copy), so it works whatever has become of the files.
+
+        It says how saving stands: whether the phone has the key, as far as this page can tell, and if not, whether
+        the page can ask the phone to hold it (key_hold). If even that cannot be worked out, the smallest screen
+        that still has the button goes up. A key that cannot be had twice is never left behind an error."""
+        try:
+            held = not self._key_only_here()
+            can_hold = not held and self.reach and self.info.get("storage") != "off"
+            html = phone_page.key_rescue(notice, held=held, can_hold=can_hold, refused=self.unsaved)
+        except Exception:
+            html = phone_page.KEY_RESCUE_SMALLEST
+        return self._screen(html, "Copy your key")
+
+    def _key_only_here(self) -> bool:
+        """True when a key SimpleFIN just gave may be nowhere but this page's memory, so that a reload could lose it."""
+        try:
+            if not self.fresh:
+                return False
+            if self.unsaved or not self.reach or self.info.get("storage") == "off":
+                return True
+            return not any(simplefin.load_access(folder) == self.fresh for folder in (self.hold, self.kept / "data"))
+        except Exception:
+            return True    # not known, so the careful answer
+
     def _not_saved(self, args: dict) -> dict:
-        """The page asked the phone to save a change, and the phone did not (phone/worker.mjs). Whatever the last
-        screen said about saving is not true, so this one takes its place."""
-        self.info["storage"] = "off"    # nothing more is promised to this phone on this visit
-        if simplefin.is_connected(self.hold) and not self.kept.is_dir():
-            self.loose = True           # the held key may not have reached the phone
-            shutil.rmtree(self.hold, ignore_errors=True)
-        if args.get("during") == "start":
-            return self._home(args)     # only the count of visits was being saved. The About screen says saving is off.
-        if simplefin.is_connected(self.bank / "data") or self._history():
-            return self._key_screen(args, NOT_SAVED)
-        return self._home(args, NOT_SAVED)
+        """The page asked the phone to save, and the phone did not (phone/worker.mjs). Whatever the last screen said
+        about saving is not true, so this one takes its place.
+
+        Nothing in this page's memory is given up: a key that was to be held is still in the folder the phone
+        keeps, and the next save that works puts it on the phone after all. What the phone has now cannot be known.
+        It may be what it had before, what it was just asked to keep, or some of each. So until a save works, the
+        screens say what may be only in this page's memory, and what may still be stored on the phone."""
+        self._note_refused()
+        during = args.get("during")
+        if during == "count_ahead":
+            return {}                   # only the count was being saved. The command it was counted for is still to come.
+        if during == "start":
+            return self._home(args)     # the first screen says so itself, where there is something of the person's to lose
+        left = self._left()
+        notice = " ".join(words for words in (self._said, STILL_STORED.format(what=phone_page.LEFT[left]) if left else NOT_SAVED) if words)
+        if (during == "connect" and not left and not self._stranded()
+                and not simplefin.is_connected(self.bank / "data") and not self._history()):
+            return self._connect_screen(notice)    # SimpleFIN gave no key, and there is nothing here to lose: back to the boxes
+        return self._key_screen(args, notice)
+
+    def _page_failed(self, args: dict) -> dict:
+        """Something failed on the page outside this program (phone/worker.mjs, phone/app.js), and the page is about
+        to tell its owner to reload. Before that it asked the phone to save what this page has, where the phone
+        saves at all, so that a key the phone was to hold is on the phone first. `saved` says how that went.
+
+        The answer is what to show: the screen that hands a key over, while a reload could still lose one, and
+        the plain words when it could not."""
+        if self.reach:
+            if args.get("saved") is True:
+                self.phone, self.unsaved = self._kept_files(), False
+                self._no_doubt()
+            else:
+                self._note_refused()
+        self._sent = None
+        if self._key_only_here():
+            return {"failed": True, **self._rescue_screen()}
+        return {"ok": False, "error": BROKEN_BANK}
+
+    def _key_hold(self, args: dict) -> dict:
+        """From the screen that hands a key over: have this phone hold the key SimpleFIN just gave, so that a reload
+        finds it. Where the key is already in the folder the phone keeps, this asks the phone once more to save."""
+        if not self.fresh:
+            return self._key_screen(args)    # no key is waiting to be put anywhere. That screen says where things stand.
+        if not self.reach or self.info.get("storage") == "off":
+            return self._rescue_screen(CANNOT_SAVE)
+        try:
+            if not any(simplefin.load_access(folder) == self.fresh for folder in (self.hold, self.kept / "data")):
+                simplefin.save_access(self.hold, self.fresh)
+        except Exception as exc:
+            self.last_error = "".join(traceback.format_tb(exc.__traceback__)) + type(exc).__name__    # never its own words
+            return self._rescue_screen(COULD_NOT_HOLD)
+        return self._saved(lambda: self._key_screen(args, SAVED_AGAIN))
+
+    def _save_again(self, args: dict) -> dict:
+        """Ask the phone once more to take what this page has. The page saves after any answer that says to."""
+        if not self.reach:
+            return self._key_screen(args, CANNOT_SAVE)
+        return self._saved(lambda: self._key_screen(args, SAVED_AGAIN))
 
     def _accounts(self, args: dict, notice: str = "") -> dict:
         """Ask SimpleFIN which accounts there are, and show the ones nobody has decided about."""
@@ -536,12 +920,16 @@ class Phone:
         try:
             simplefin.refresh_accounts(data, config, self._fetch)
         except SimpleFinError as exc:
-            return {"save": True, **self._screen(phone_page.bank_problem(self._bank_state(), str(exc)), "Could not read")}
+            said = str(exc)
+            return self._saved(lambda: self._screen(phone_page.bank_problem(self._bank_state(), said), "Could not read"), said)
         state = self._status()
         self.proposed = accounts_setup.propose(state["accounts"][:MAX_ACCOUNTS], simplefin.my_accounts(config))
-        self.info["bank"] = self._bank_state()
-        return {"save": True, **self._screen(phone_page.accounts(self.info, self.proposed, state["messages"], notice,
-                                                                  more=len(state["accounts"]) - len(self.proposed)), "Your accounts")}
+
+        def screen() -> dict:
+            self.info["bank"] = self._bank_state()
+            return self._screen(phone_page.accounts(self.info, self.proposed, state["messages"], notice,
+                                                    more=len(state["accounts"]) - len(self.proposed)), "Your accounts")
+        return self._saved(screen)
 
     def _accounts_save(self, args: dict) -> dict:
         if not self.proposed:    # the page was reloaded since the screen was shown: ask SimpleFIN again
@@ -554,9 +942,9 @@ class Phone:
             return self._accounts(args, str(exc))
         self.proposed = []
         if not simplefin.my_accounts(self.bank / "config"):
-            return {"save": True, **self._money(args, "No account is being read.")}
+            return self._saved(lambda: self._money(args, "No account is being read."), "No account is being read.")
         if not made:
-            return {"save": True, **self._money(args)}    # nothing was added, so there is nothing new to ask for
+            return self._saved(lambda: self._money(args))    # nothing was added, so there is nothing new to ask for
         with closing(db.connect(self.bank / "data" / DATABASE)) as conn:
             db.set_meta(conn, "simplefin_matches_changed", "1")    # lets this sync run right away, as on a computer
             conn.commit()
@@ -571,14 +959,15 @@ class Phone:
                 result = simplefin.sync(conn, data, config, config / "rules.json", force=True, today=self._today(),
                                         fetcher=self._fetch)
         except SimpleFinError as exc:
-            return {"save": True, **self._money(args, str(exc))}
+            said = str(exc)
+            return self._saved(lambda: self._money(args, said), said)
         if result.get("skipped"):
             said = result["reason"]
         else:
             added, there = result["added"], result["already_here"]
             said = (f"{added:,} new transaction{'s' * (added != 1)}." if added else
                     "Nothing new since the last sync." if there else "Your banks sent no transactions.")
-        return {"save": True, **self._money(args, said)}
+        return self._saved(lambda: self._money(args, said), said)
 
     def _money(self, args: dict, notice: str = "") -> dict:
         """Balances, and the look at whatever history there is."""
@@ -597,22 +986,34 @@ class Phone:
         return self._screen(phone_page.money(self.info, state, mine, found, why, notice), "My money")
 
     def _key_screen(self, args: dict, notice: str = "") -> dict:
+        if self._stranded():
+            return self._rescue_screen(notice)
         self.info["bank"] = self._bank_state()
         return self._screen(phone_page.key(self.info, notice), "Key and data")
 
     def _key_copy(self, args: dict) -> dict:
         """The key itself, for the person's own clipboard. No screen is made of it."""
-        try:
-            access = simplefin.load_access(self.bank / "data")
-        except SimpleFinError:
-            access = None
+        access = self.fresh    # a key SimpleFIN just gave is the one to keep, wherever the files stand
+        if not access:
+            try:
+                access = simplefin.load_access(self.bank / "data")
+            except SimpleFinError:
+                access = None
         return {"copy": access} if access else self._key_screen(args, NO_KEY)
 
     def _key_saved(self, args: dict) -> dict:
-        """The person has put the key somewhere of their own: this phone stops holding it."""
+        """The person has put the key somewhere of their own: this phone stops holding it, and this page stops
+        keeping a copy of its own on the side."""
+        held, stranded = simplefin.is_connected(self.hold), self._stranded()
         shutil.rmtree(self.hold, ignore_errors=True)
-        self.loose = False
-        return {"save": True, **self._key_screen(args, KEY_NOT_CLEARED if self.hold.exists() else NOT_HELD)}
+        self.loose, self.fresh = False, None
+        if self.hold.exists():
+            notice = KEY_NOT_CLEARED
+        elif stranded:
+            notice = KEY_LET_GO
+        else:
+            notice = NOT_HELD if held else KEY_KEPT_HERE
+        return self._saved(lambda: self._key_screen(args, notice))
 
     def _key_remember(self, args: dict) -> dict:
         """Keep the key and the bank history on this phone from now on."""
@@ -623,15 +1024,16 @@ class Phone:
         self._to_phone()
         shutil.rmtree(self.hold, ignore_errors=True)
         self.loose = False
-        return {"save": True, **self._key_screen(args, REMEMBERED)}
+        return self._saved(lambda: self._key_screen(args, REMEMBERED))
 
     def _key_unremember(self, args: dict) -> dict:
         """Take the key and the bank history off this phone. They stay in this page's memory until it closes."""
         self._to_memory()
-        return {"save": True, **self._key_screen(args, NOT_REMEMBERED if not self.kept.exists() else KEY_NOT_CLEARED)}
+        return self._saved(lambda: self._key_screen(args, NOT_REMEMBERED if not self.kept.exists() else KEY_NOT_CLEARED))
 
     def _key_forget(self, args: dict) -> dict:
         """Drop the key from this phone and this page. The history stays until it is erased."""
+        self._changes("key")
         places = (self.kept / "data", self.temp / "data", self.hold)
         for folder in places:
             try:
@@ -641,15 +1043,17 @@ class Phone:
         leftovers = (self.hold, self.kept.with_name(BANK + ".new"), self.temp.with_name(BANK + ".new"))
         for folder in leftovers:
             shutil.rmtree(folder, ignore_errors=True)
-        self.loose = False
+        self.loose, self.fresh = False, None
         gone = not any(simplefin.is_connected(folder) for folder in places) and not any(folder.exists() for folder in leftovers)
-        return {"save": True, **self._key_screen(args, KEY_FORGOTTEN if gone else KEY_NOT_CLEARED)}
+        notice = KEY_NOT_CLEARED if not gone else KEY_FORGOTTEN if self.reach else KEY_FORGOTTEN_HERE
+        return self._saved(lambda: self._key_screen(args, notice))
 
     def _erase(self, args: dict) -> dict:
         return self._screen(phone_page.erase(), "Erase everything")
 
     def _erase_go(self, args: dict) -> dict:
         """Remove the key, the bank history and every note this page saved, here and in its memory."""
+        self._changes("key", "history")
         # The saved folder is this page's own, so everything in it goes, whatever it is called.
         for folder in (self.keep, self.temp.parent):
             for path in (list(folder.iterdir()) if folder.is_dir() else []):
@@ -660,8 +1064,11 @@ class Phone:
                         path.unlink()
                     except OSError:
                         pass
-        self.proposed, self.loose = [], False    # the count of today's requests stays in this page's memory
+        # The count of today's requests goes from the phone with the rest. It stays in this page's memory until the
+        # page is closed or reloaded.
+        self.proposed, self.loose, self.fresh = [], False, None
         self._forget()
         gone = not any(folder.is_dir() and any(folder.iterdir()) for folder in (self.keep, self.temp.parent))
         self.info["visits"], self.info["banked"] = 0, False
-        return {"save": True, **self._home(args, ERASED if gone else NOT_ERASED)}
+        notice = NOT_ERASED if not gone else ERASED if self.reach else ERASED_HERE
+        return self._saved(lambda: self._home(args, notice))
