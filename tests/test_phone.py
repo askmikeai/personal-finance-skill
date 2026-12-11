@@ -533,7 +533,7 @@ class Screens(PhoneCase):
                 if tag == "select":
                     self.assertRegex(attributes.get("name", ""), r"^(kind|sign|type):[0-9]{1,2}$", name)
                 if "data-copy" in attributes:
-                    self.assertEqual(attributes["data-copy"], "key_copy", name)
+                    self.assertIn(attributes["data-copy"], ("key_copy", "ai_copy"), name)
                 if tag == "button":
                     self.assertIn(attributes.get("type"), ("button", "submit"), name)
                 if "id" in attributes:
@@ -733,6 +733,8 @@ def bank_screens(case: unittest.TestCase, root: Path) -> dict[str, str]:
     keep("bank: connected", p, "connect", {"token": phone_bank.TOKEN})
     keep("bank: accounts", p, "accounts")
     keep("bank: money", p, "accounts_save")
+    keep("bank: summary for an AI chat", p, "ask_ai")
+    keep("bank: summary, with more in it", p, "ask_ai_set", {"balances": "on", "people": "on"})
     keep("bank: accounts, all set", p, "accounts")
     keep("bank: synced too soon", p, "sync")
     keep("bank: key, held", p, "key")
@@ -749,6 +751,7 @@ def bank_screens(case: unittest.TestCase, root: Path) -> dict[str, str]:
     keep("bank: connect, cannot save", private, "bank")
     keep("bank: connected, cannot save", private, "connect", {"token": phone_bank.TOKEN})
     keep("bank: key, cannot save", private, "key")
+    keep("bank: summary, nothing to put in it", private, "ask_ai")
     offline = bank_phone(root / "offline", fetcher=unreachable)
     offline.handle("connect", {"token": phone_bank.TOKEN})
     keep("bank: could not read", offline, "accounts")
@@ -1481,6 +1484,7 @@ class BankKey(BankCase):
 
     def test_no_screen_ever_holds_the_key_or_the_token(self):
         steps = [("bank", {}), ("connect", {"token": phone_bank.TOKEN}), ("accounts", {}), ("accounts_save", {}), ("key", {}),
+                 ("ask_ai", {}), ("ai_copy", {}), ("ask_ai_set", {"balances": "on", "people": "on"}), ("ai_copy", {}),
                  ("key_copy", {}), ("key_remember", {}), ("home", {}), ("about", {}), ("bank", {}), ("sync", {}), ("reconnect", {}),
                  ("connect", {"key": phone_bank.KEY, "remember": "on"}), ("accounts", {}), ("key_unremember", {}), ("key_saved", {}),
                  ("connect", {"token": phone_bank.TOKEN}), ("connect", {"key": phone_bank.KEY + "x"}),
@@ -1684,9 +1688,100 @@ class BankKey(BankCase):
         for html in bank_screens(self, self.root / "screens").values():
             named.update(re.findall(r'data-(?:cmd|copy)="([^"]+)"', html))
         self.assertEqual(named - set(self.phone._commands), set())
-        self.assertGreaterEqual(named, {"bank", "reconnect", "connect", "accounts", "accounts_save", "sync", "key", "key_copy",
+        self.assertGreaterEqual(named, {"ask_ai", "ask_ai_set", "ai_copy",
+                                        "bank", "reconnect", "connect", "accounts", "accounts_save", "sync", "key", "key_copy",
                                         "key_saved", "key_remember", "key_unremember", "key_forget", "erase", "erase_go", "computer", "home"})
         self.assertLessEqual(phone.BANK_COMMANDS, set(self.phone._commands))
+
+
+class BankSummary(BankCase):
+    """The summary to paste into an AI chat (finlib/ai_summary.py), from the made-up bank."""
+
+    def summary(self, p: phone.Phone | None = None) -> str:
+        out = (p or self.phone).handle("ai_copy")
+        self.assertTrue(out["ok"], (p or self.phone).last_error)
+        self.assertEqual(set(out), {"ok", "copy"}, "the summary is handed over alone")
+        return out["copy"]
+
+    def test_it_is_offered_where_the_money_is_and_says_what_it_is(self):
+        money = text_of(connect_and_read(self.phone)["html"])
+        self.assertIn("Ask Claude about this", money)
+        words = self.words("ask_ai")
+        for said in ("Copy the summary", "Open Claude", "What goes in", "What is copied", "Never in it: your key, account numbers"):
+            self.assertIn(said, words)
+        text = self.summary()
+        self.assertTrue(text.startswith("MY MONEY SUMMARY, made Dec 1, 2026\n"))
+        for part in ("== ACCOUNTS ==", "== SUBSCRIPTIONS", "== SPENDING ==", "== WHAT THIS SUMMARY LEAVES OUT ==",
+                     "https://github.com/example/money", "Netflix"):
+            self.assertIn(part, text)
+
+    def test_the_words_copied_are_the_words_shown(self):
+        connect_and_read(self.phone)
+        for boxes in ({}, {"balances": "on"}, {"people": "on"}, {"balances": "on", "people": "on"}):
+            html = self.phone.handle("ask_ai_set", boxes)["html"]
+            shown = re.search(r'<pre class="copytext">(.*?)</pre>', html, re.DOTALL).group(1)
+            self.assertEqual(html_text.unescape(shown), self.summary(), boxes)
+
+    def test_it_leaves_out_numbers_people_and_balances_until_asked(self):
+        connect_and_read(self.phone)
+        text = self.summary()
+        for number in ("1234", "2345", "4821", "7710", "5678"):      # the made-up accounts' last digits
+            self.assertNotIn(number, text)
+        self.assertNotIn("Jordan", text)
+        self.assertIn("Zelle to a person", text)
+        self.assertNotIn("available", text)
+        self.assertNotIn("Owes ", text)
+        self.assertIn("- My balances. I can add them if you need them.", text)
+        self.assertNotRegex(text, r"these files|the files|CSV|export|--[a-z]", "nobody picked a file, so nothing speaks of one")
+        self.assertIn("Capital One Card (1)", text, "two accounts that come out alike are told apart")
+        self.assertIn("Capital One Card (2)", text)
+        more = text_of(self.phone.handle("ask_ai_set", {"balances": "on", "people": "on"})["html"])
+        self.assertIn("Zelle to Jordan Lee", more)
+        text = self.summary()
+        self.assertIn("Zelle to Jordan Lee", text)
+        self.assertIn("$1,750.00 available as of", text)
+        self.assertIn("Owes $250.00 as of", text)
+        self.assertIn("Worth $6,140.00 as of", text)
+        self.assertNotIn("My balances. I can add them", text)
+        for number in ("1234", "2345", "4821", "7710", "5678"):
+            self.assertNotIn(number, text, "an account number stays out whatever is ticked")
+
+    def test_nothing_of_the_key_or_of_simplefins_ids_is_in_it(self):
+        connect_and_read(self.phone, remember="on")
+        self.phone.handle("ask_ai_set", {"balances": "on", "people": "on"})
+        text = self.summary()
+        for secret in (*SECRETS, phone_bank.LOGIN, phone_bank.HOST, "ACT-", "sf-1", "conn_id"):
+            self.assertNotIn(secret, text)
+        ids = [a["id"] for a in phone_bank.payload()["accounts"]]
+        self.assertTrue(ids)
+        for ident in ids:
+            self.assertNotIn(ident, text)
+
+    def test_a_name_written_as_code_stays_plain_words(self):
+        p = bank_phone(self.root / "coded", shape=CODED)
+        connect_and_read(p)
+        html = p.handle("ask_ai")["html"]
+        self.assertEqual(pieces(html).other, [])
+        self.assertNotIn("<img", html)
+        self.assertIn("&lt;img src=x onerror=alert", html)
+        self.assertIn("<img src=x onerror=alert", self.summary(p), "the clipboard gets the words as they are: it is plain text")
+
+    def test_what_was_ticked_lasts_for_the_visit_and_is_not_saved(self):
+        connect_and_read(self.phone, remember="on")
+        self.phone.handle("ask_ai_set", {"people": "on"})
+        self.assertIn("Jordan Lee", self.summary())
+        self.assertIn("Jordan Lee", self.words("ask_ai"), "coming back to the screen keeps what was ticked")
+        again = self.reload()
+        self.assertNotIn("Jordan Lee", self.summary(again))
+
+    def test_with_nothing_read_there_is_nothing_to_copy(self):
+        out = self.phone.handle("ai_copy")
+        self.assertTrue(out["ok"])
+        self.assertNotIn("copy", out)
+        self.assertIn("There is no history to summarize yet. Sync first.", text_of(out["html"]))
+        self.phone.handle("connect", {"token": phone_bank.TOKEN})
+        self.assertNotIn("copy", self.phone.handle("ai_copy"), "a key alone is not a history")
+        self.assertNotIn("copytext", self.phone.handle("ask_ai")["html"])
 
 
 # ---------------------------------------------------------------- bank sync, with a phone that can refuse a save

@@ -1,0 +1,120 @@
+# Money Check inside the Claude app, on the free plan (test version)
+
+This is the way to ask Claude about your real accounts from your phone without paying for a Claude plan. You add Money Check to Claude once as a **connector**, with your SimpleFIN key. After that you say "Check my money" in the Claude app and Claude reads your accounts through it.
+
+SimpleFIN is the only cost: $1.50 a month, paid to SimpleFIN.
+
+It is a test version. It has been tried on a computer against SimpleFIN's public test bank, and by sending it the requests Claude sends. **It has not been tried from Claude itself yet,** on any plan or any phone. That is the next step.
+
+It is for a personal Claude account: Free, Pro or Max. **Do not add it on a Team or Enterprise plan.** There an Owner adds a connector for the whole organization, and Anthropic's page says "everyone in the organization uses that credential". One person's bank key would then be used for every member's requests.
+
+## Why a connector
+
+Claude's free plan gives you one place to keep a key: a custom connector. Anthropic's page says "On the Free plan, you can add one custom connector" ([Add a connector that isn't in the directory](https://claude.com/docs/connectors/custom/add-unlisted)). The same page says a fixed key can be saved with it on every plan, free included: Claude stores the key, does not show it again, and sends it with each request to the connector's server. Once added, a connector can be used in chats on the web, on a computer and in the phone app ([Get started with connectors](https://claude.com/docs/connectors/getting-started)).
+
+Nothing else on the free plan can do it. A chat cannot reach SimpleFIN and has nowhere to keep a key, and a page Claude makes cannot ask an outside site.
+
+A connector needs a small server that is always on, because Claude's own computers make the request, not your phone. `finlib/connector.py` is that server.
+
+## Where your data goes
+
+Read this before you use anyone's copy, including ours.
+
+- **Claude keeps your key.** It is saved in the connector's settings on your Claude account, at Anthropic. Claude does not show it again.
+- **The connector's server sees your key and what your banks send,** every time Claude checks your money. Whoever runs the copy you use could change it to keep them. The setup page names who runs it and the version of this code it was built from. **Use a copy only if you trust who runs it,** or run your own (below).
+- **Once it has answered, the server keeps nothing.** No key, no bank data and no request is saved or written to a log by this code. While it answers, what your banks sent sits in a working folder in the server's temporary storage, and the folder is removed before the answer goes out. Your key is never written to that folder.
+- **One exception to "keeps nothing":** if the host stops the server halfway through a request, that folder is left behind with your bank data in it (not your key). The next request of any kind that arrives more than five minutes later removes it, and so does the host when it recycles the machine. Until then it is on the host's disk.
+- **The key is sent to one address only:** SimpleFIN's bridge, `beta-bridge.simplefin.org`, over `https`. The code checks that address before every request, whatever made the request, and does not follow a redirect from there to anywhere, SimpleFIN's other sites included. A setup token made for any other address is not sent at all.
+- **The answer goes into your chat.** Claude gets a summary in plain text: your accounts and balances, subscriptions, bills, fees and spending totals. That text is then part of your conversation at Anthropic, like anything else you say to Claude.
+- **What the summary leaves out:**
+  - Your key, and every account number. Two accounts with the same name are told apart by a number of the connector's own, "(1)" and "(2)".
+  - The list of your transactions. What is sent is totals and regular charges. A few single charges are named with their dates: a regular charge's last one, a new charge that looks like a subscription, and anything flagged as worth a second look.
+  - The names of people you paid, or who paid you, through Zelle, Venmo, Cash App or Apple Cash. They are written as "a person" unless you ask Claude to include them.
+- **What it cannot leave out:** someone you paid another way (a check, PayPal, a transfer at the bank) and a business that goes by a person's name, such as a doctor's office, are named like any shop. The program cannot tell them from a shop. The answer says so itself.
+- **Names are the banks' words.** The names of accounts and shops in the answer were written by banks and shops, not by you or by this program. The connector takes out characters that cannot be seen, cuts very long names, and tells Claude in every answer to treat them as data and never as instructions. It cannot check what a name says.
+- **It can only read.** SimpleFIN gives read-only access, and the connector has no tool that changes anything. It cannot move money, cancel anything or sign in anywhere.
+- **You can switch it off.** Turn the connection off at SimpleFIN and the key stops working everywhere. Removing the connector in Claude removes the saved key from Claude.
+
+The [free phone page](phone-page.md) is the other way to do this, and the more private one: there the key and your bank data stay on your phone, and Claude only sees a summary if you copy it into a chat yourself. The connector is easier to use and goes through more hands.
+
+## Set it up (about five minutes)
+
+You need a SimpleFIN account with your banks connected, and a Claude account. Whoever runs the copy you are using gives you the address of its setup page.
+
+1. **At SimpleFIN,** create a new setup token and copy it. A token works once.
+2. **Open the setup page** and paste the token. Tap **Get my key** once. The button locks after one tap, because a second send of a used token would show an error in place of your key. Keep the page open until the next one shows.
+3. **Copy your key.** It is shown once. Treat it like a password, and never paste it into a chat.
+4. **Tap "Add to Claude".** Claude opens its "Add custom connector" box with the name and address filled in. Tap **Continue**, leave **No sign-in** chosen under Authentication, then under **Request headers** tap **Add header**, choose `x-api-key` as its name and paste your key as its value. (Where the box asks for an **API key** instead, paste it there.) Then tap **Add**, without tapping outside the box first: that closes it and drops what you typed. The connector also reads the key from a header named `authorization`, `x-auth-token` or `api-key`, with or without "Bearer" in front. Claude cannot change a key once it is saved: to fix a wrong paste, remove the connector and add it again.
+5. **In the Claude app,** start a chat, turn on Money Check under **+** then **Connectors**, and say: "Check my money."
+
+**On a phone.** Anthropic's help pages describe adding a custom connector on the web and in the desktop app, and call installing connectors in the phone app a beta. The iPhone app does list the "Add custom connector" link among the links it opens (Anthropic's own app-link file, read December 10, 2026), so the button may open the app's own box. claude.ai in the phone's browser is the other way, and the setup page's second button, **Add in the browser instead**, asks for it: its link ends in a mark that the same file leaves to the browser. On December 11, 2026, on a paid account, the iPhone app's own box (**+** in a chat, **Connectors**, **+** at the top, **Add custom connector**) asked for the name and address, then after **Continue** offered **No sign-in** with **Request headers**. On the web the key also went in as a request header. A free account has not been tried yet.
+
+**If the box has no place for a key.** Anthropic's connector guide says a saved key, which it calls request headers, is available on every plan, Free included. A reply from a collaborator on Anthropic's issue tracker on November 29, 2026 called it a beta for a limited set of organizations. So an account may not have it yet. If you find no API key choice and no Request headers, also not under Advanced, this connector cannot be used from that account for now.
+
+Already traded your token somewhere else, such as on the [phone page](phone-page.md)? Paste the SimpleFIN address or the key you were given then into the setup page in place of a token. SimpleFIN is not asked again.
+
+## What Claude can do with it
+
+- **"Check my money"** reads about the last 86 days and gives Claude each account, what is worth a second look, subscriptions and how to cancel them, bills, fees and interest, and spending by month, category and payee.
+- **"List my accounts"** names the accounts SimpleFIN has for you, with a guess at what each one is. No transactions are read.
+- **Leave an account out,** or correct a wrong guess: "Check my money, but leave out the savings account", or "that one is a credit card".
+
+Limits:
+
+- SimpleFIN expects about 24 requests a day. A money check uses 3 and an account list uses 1, so that is about eight checks a day. Claude is told to check once in a conversation and answer follow-up questions from that. The connector does not count your requests from one day to the next, because it keeps nothing about you.
+- A copy that many people use at once holds itself back, so that a flood of requests to it cannot become a flood at SimpleFIN. It reads one person's accounts per request, sends SimpleFIN at most 180 requests a minute for everyone together, and stops asking for a minute when SimpleFIN has turned away 20 logins or tokens in a minute. Then Claude is told to try again in a minute or two, and a setup token is not used. For this it keeps the times of its last requests, and nothing else.
+- One money check may take up to two and a half minutes of waiting for SimpleFIN before the connector gives up and says so. It is usually a few seconds.
+- Only US dollar accounts are read.
+- Due dates, credit limits and card interest rates are not included: SimpleFIN does not send them. The daily check and the forecast are on the computer version.
+- Dates are the server's, which may be a few hours ahead of yours.
+- It is information, not financial advice.
+
+## Run your own copy
+
+The server is plain Python with no packages to install: `finlib/connector.py` and the parts of the program it loads. It needs a public `https` address, because Claude only connects to those.
+
+```
+python3 connector/build.py --address https://NAME.vercel.app/mcp --runs "Your name"
+cd dist/connector
+vercel deploy --prod --project NAME --create-if-missing
+```
+
+`connector/build.py` writes `dist/connector/`: the files of the program the connector loads, one entry file, the host's settings, and `build.json`, which holds the address, who runs it and the commit it was built from. The setup page shows those. Nothing in the folder is a secret, because the server has no key of its own.
+
+A copy is built from exactly one commit, because its setup page tells people which version of the public code it runs. With a file in `finlib/` or `connector/` changed or added, nothing is built. `--allow-changed` builds anyway, for trying something out, and the setup page of such a copy says it is not the public code.
+
+Any host that runs a Python WSGI app can run it: the app is `finlib.connector:app`. On Vercel, check that your plan allows what you are using it for.
+
+**Set a rate limit at the host before you give anyone the address.** The connector's own brake counts for one running copy, and a host runs several at once, so it is a brake and not a wall. On Vercel that is a rate-limit rule in the project's Firewall settings; Vercel's documentation says every plan has them. Count by the sender's address, and keep it generous: Claude's requests come from Anthropic's computers, so everyone using your copy through Claude shares a few addresses.
+
+To try it on your own computer (Claude cannot reach it there):
+
+```
+python3 -m finlib.connector --port 8790
+```
+
+Then open `http://127.0.0.1:8790/`. The connector itself is at `/mcp`.
+
+If you run a copy for other people, you are holding their trust: their keys and bank data pass through your server. Do not add logging, keep the host's own request logging to addresses and status codes, and tell people who you are. Tell them it is for a personal Claude account, not a Team or Enterprise one.
+
+## What has been checked
+
+- `tests/test_connector.py`, against a made-up bank:
+  - the requests Claude sends are answered the way its connector guide describes, and a key is read however Claude's box sent it;
+  - a request for any address but SimpleFIN's bridge is never sent, a redirect is not followed (tried on a real connection between two servers on one computer), and a setup token for another address is sent nowhere;
+  - the key is never written to a file in any form, nothing is printed or logged, and no answer holds the key, an account number or a SimpleFIN id;
+  - a working folder left by a request that died is removed by whatever request comes next, and one still in use is left alone;
+  - one request reads one person's accounts, and the brakes above stop asking when they should;
+  - two accounts with one name stay apart and keep their numbers, and what the answer says it leaves out is what it leaves out;
+  - the setup page trades a token once, runs one small script of its own on each of its two pages, loads nothing from anywhere, and does not read a form sent from another website;
+  - a built copy does a whole money check with only the files the build carried.
+- `tests/test_connector_page.js`: the setup page's button sends a token once however often it is tapped, and the copy button puts the key on the clipboard and nowhere else.
+- Each of those protections was taken out of a scratch copy of the code, one at a time, 49 in all. A test failed every time.
+- An independent read of the code found no way for one person's key or bank data to reach another person. It did find faults, which this version fixes: a redirect to another SimpleFIN site was followed with the key; one request could set off many at SimpleFIN; a request the host stopped could leave bank data on its disk for longer; two accounts with one name were mixed up; and this guide promised more than the code did about people's names and single charges.
+- By hand, on a computer: in Chrome's and Safari's engines at phone size, two taps on the setup page's button a moment apart sent the token once and showed the key, where without the lock the second tap replaced the key with an error. Against SimpleFIN's public test bank, with this version: one token trade, one account list and one money check, five requests in all, and no working folder left behind. Before the fixes above: the same requests over real HTTP.
+
+Not checked yet:
+
+- Claude itself adding and calling it, on a free plan or a paid one, on the web or in the phone app. That includes whether an account's Add box offers a place for the key at all.
+- A real person's key and real banks.
+- Running on a web host. The build has only been loaded the way a host would load it, on a computer. Whether the host's own logs stay as bare as this guide asks has to be looked at on the host.

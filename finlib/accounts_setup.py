@@ -18,13 +18,29 @@ from . import simplefin
 KINDS = ("bank", "credit", "brokerage")
 SKIP = "skip"
 ID = re.compile(r"sf-([0-9]{1,6})")
+# Names that settle it before any other word does: a "401(k) Savings and Investment Plan" is not a savings account.
+RETIREMENT_OR_STOCK = re.compile(r"(?<![a-z0-9])(?:401|403|457)\s?\(?[kb]\b"
+                                 r"|\b(?:ira|roth|espp|rsu|restricted stock|stock plan|retirement|pension)\b")
+MORE_WORDS = {"bank": (), "brokerage": ("investment",), "credit": ()}
+
+
+def _kind_in(text: str) -> str | None:
+    if RETIREMENT_OR_STOCK.search(text):
+        return "brokerage"
+    for kind in ("bank", "brokerage", "credit"):      # "Platinum Checking" is a bank account, so the bank's words go first
+        if any(word in text for word in simplefin._TYPE_WORDS[kind] + MORE_WORDS[kind]):
+            return kind
+    return None
 
 
 def guess_type(account: dict) -> str:
-    """A first guess at what kind of account this is, from its name. The person confirms it before anything is read."""
-    name = str(account.get("name") or "").lower()
-    for kind in ("bank", "brokerage", "credit"):      # "Platinum Checking" is a bank account, so the bank's words go first
-        if any(word in name for word in simplefin._TYPE_WORDS[kind]):
+    """A first guess at what kind of account this is. The person confirms it before anything is read.
+
+    The account's own name decides. Where it says nothing, as when a card is named after the person who holds it,
+    the name of the bank or card it comes from is asked next ("Apple Card", "Example Investments")."""
+    for text in (account.get("name"), account.get("org")):
+        kind = _kind_in(str(text or "").lower())
+        if kind:
             return kind
     return "bank"
 

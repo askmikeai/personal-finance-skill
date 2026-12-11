@@ -15,6 +15,7 @@ from . import cancel_guide, look_page
 from .look import KIND_WORDS
 from .simplefin import BRIDGE_URL
 
+CLAUDE_URL = "https://claude.ai/new"     # where "Open Claude" goes: a new chat, in the app when the phone has it
 REREAD = "Change how a file was read"
 SAY_KIND = f"(use “{REREAD}”, below)"
 SAY_SIGN = f"(use “{REREAD}”, below)"
@@ -42,12 +43,12 @@ def reword(text: str) -> str:
 
 
 def links(info: dict) -> list[str]:
-    """Every outside address a screen can link to: where the code lives, SimpleFIN's own site, and the cancel pages
-    of known services.
+    """Every outside address a screen can link to: where the code lives, SimpleFIN's own site, a new Claude chat, and
+    the cancel pages of known services.
 
     The page is given this list once, when it starts, and shows no screen holding a link to anywhere else
     (phone/screen.mjs). None of it comes from a file or from a bank."""
-    return sorted({info["repo"], BRIDGE_URL, *cancel_guide.addresses()})
+    return sorted({info["repo"], BRIDGE_URL, CLAUDE_URL, *cancel_guide.addresses()})
 
 
 def _button(label: str, cmd: str, *, quiet: bool = False, busy: str = "") -> str:
@@ -550,7 +551,12 @@ def money(info: dict, state: dict, mine: list[dict], found: dict | None, why: st
         sync = ('<section class="card"><h2>Bring it up to date</h2>'
                 '<p class="muted">This page has no key now, so it cannot ask your banks. Connect again with your key.</p>'
                 + _button("Connect", "reconnect") + "</section>")
+    ask = ""
     if found:
+        ask = ('<section class="card"><h2>Ask Claude about this</h2>'
+               '<p class="muted small">Make a summary of this screen to paste into the Claude app, or any other AI chat. '
+               "You see every word before you copy it. Your key is never in it.</p>"
+               + _button("Make a summary for Claude", "ask_ai", busy="Writing the summary…") + "</section>")
         inner = look_page.body(found, False, inline=False, head=False)
     else:
         inner = f'<section class="card"><p>{escape(why or "There is no history to show yet. Sync to bring it in.")}</p></section>'
@@ -566,7 +572,40 @@ def money(info: dict, state: dict, mine: list[dict], found: dict | None, why: st
     if bank.get("unsaved") and not _key_card(bank):
         doubt = f'<p class="notice">{escape(_left_words(bank) or UNSAVED)} “Key and data”, below, has the button.</p>'
     return (_top() + head + _notice(notice) + doubt + _key_card(bank) + _messages(state.get("messages") or [])
-            + _balances(state, mine) + sync + inner + last)
+            + _balances(state, mine) + sync + ask + inner + last)
+
+
+def _tick(name: str, label: str, on: bool) -> str:
+    return (f'<label class="check"><input type="checkbox" name="{escape(name, quote=True)}"' + (" checked" if on else "")
+            + f"> <span>{escape(label)}</span></label>")
+
+
+def ask_ai(info: dict, text: str, why: str, chosen: dict, notice: str = "") -> str:
+    """The summary for an AI chat, shown whole before it can be copied (finlib/ai_summary.py)."""
+    head = ("<header><h1>Ask Claude</h1>"
+            '<p class="muted">A summary of your money to paste into the Claude app, or any other AI chat.</p>'
+            + ('<p class="demo">Test version</p>' if info.get("test") else "") + "</header>")
+    if not text:
+        return (_top("bank") + head + _notice(notice)
+                + f'<section class="card"><p>{escape(why or "There is no history to summarize yet. Sync first.")}</p></section>')
+    steps = ('<section class="card"><h2>How</h2>'
+             '<ul class="note-list"><li>Tap Copy the summary.</li><li>Open Claude and start a new chat.</li>'
+             "<li>Paste, add your own question if you have one, and send.</li></ul>"
+             '<button type="button" class="btn" data-copy="ai_copy">Copy the summary</button>'
+             f'<a class="btn quiet" href="{escape(CLAUDE_URL, quote=True)}" target="_blank" rel="noopener noreferrer">Open Claude</a>'
+             '<p class="muted small">Pasting it sends it to the company that runs that chat. This page sends nothing '
+             "itself, and the chat gets no way into your bank.</p></section>")
+    boxes = ('<section class="card"><h2>What goes in</h2>'
+             '<p class="muted small">Never in it: your key, account numbers, or a line the way your bank wrote it.</p>'
+             '<form data-cmd="ask_ai_set" data-busy="Writing the summary…">'
+             + _tick("balances", "Add my balances", bool(chosen.get("balances")))
+             + _tick("people", "Add the names of people I pay", bool(chosen.get("people")))
+             + '<button type="submit" class="btn quiet">Write it again</button></form>'
+             '<p class="muted small">Names of people are left out where the page can tell a person from a shop. '
+             "Read the summary before you paste it.</p></section>")
+    shown = ('<section class="card"><h2>What is copied</h2>'
+             f'<pre class="copytext">{escape(text)}</pre></section>')
+    return _top("bank") + head + _notice(notice) + steps + boxes + shown
 
 
 def key(info: dict, notice: str = "") -> str:

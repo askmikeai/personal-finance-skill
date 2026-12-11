@@ -41,7 +41,7 @@ from contextlib import closing
 from datetime import date, timedelta
 from pathlib import Path
 
-from . import accounts_setup, db, demo, look, phone_page, simplefin
+from . import accounts_setup, ai_summary, db, demo, look, phone_page, simplefin
 from .simplefin import SimpleFinError
 
 REPO = "https://github.com/askmikeai/personal-finance-skill"    # phone/build.py writes in the real one
@@ -93,7 +93,7 @@ SAVED_AGAIN = "This phone took the save. What it has stored now matches this pag
 COULD_NOT_HOLD = "The key could not be put on this phone. Copy it now, before you close or reload this page."
 BANK_COMMANDS = {"bank", "reconnect", "connect", "accounts", "accounts_save", "sync", "key", "key_copy", "key_saved",
                  "key_remember", "key_unremember", "key_forget", "erase", "erase_go", "not_saved", "save_again", "count_ahead",
-                 "key_hold", "page_failed"}
+                 "key_hold", "page_failed", "ask_ai", "ask_ai_set", "ai_copy"}
 # The two things the page asks about a save it has just tried (phone/worker.mjs). Neither means that the phone took
 # the save before it, and no save follows either.
 ABOUT_A_SAVE = ("not_saved", "page_failed")
@@ -149,6 +149,7 @@ class Phone:
         self.files: list[dict] = []       # [{"name": ..., "path": Path}], in the order they were picked
         self.rules: Path | None = None
         self.choices: dict = {}           # {"kind": {name: ...}, "sign": {name: ...}, "separate": bool}
+        self.ai = {"balances": False, "people": False}    # what the summary for an AI chat adds (finlib/ai_summary.py)
         self.last_error = ""              # for tests. Never shown: an error's own words can quote a file.
         self._commands = {"start": self._start, "home": self._home, "demo": self._demo, "look": self._look,
                           "look_again": self._look_again, "forget": self._forget_command,
@@ -160,7 +161,8 @@ class Phone:
                           "accounts_save": self._accounts_save, "sync": self._sync, "key": self._key_screen,
                           "key_copy": self._key_copy, "key_saved": self._key_saved, "key_remember": self._key_remember,
                           "key_unremember": self._key_unremember, "key_forget": self._key_forget,
-                          "erase": self._erase, "erase_go": self._erase_go}
+                          "erase": self._erase, "erase_go": self._erase_go,
+                          "ask_ai": self._ask_ai, "ask_ai_set": self._ask_ai_set, "ai_copy": self._ai_copy}
 
     # ------------------------------------------------------------ the one way in
 
@@ -969,8 +971,9 @@ class Phone:
                     "Nothing new since the last sync." if there else "Your banks sent no transactions.")
         return self._saved(lambda: self._money(args, said), said)
 
-    def _money(self, args: dict, notice: str = "") -> dict:
-        """Balances, and the look at whatever history there is."""
+    def _read_money(self) -> tuple[dict, list[dict], dict | None, str]:
+        """What sync has brought in: its record of the accounts, the accounts being read, and the look at their history
+        (or the look's own words for why there is nothing to show)."""
         config = self.bank / "config"
         state = self._status()
         mine = simplefin.my_accounts(config)
@@ -978,12 +981,41 @@ class Phone:
         if self._history() and mine:
             try:
                 found = look.from_synced(self.bank / "data" / DATABASE, mine, today=self._today(), work_dir=self.work)
-            except ValueError as exc:    # the look's own words for why there is nothing to show
+            except ValueError as exc:
                 why = str(exc)
             finally:
                 shutil.rmtree(self.work, ignore_errors=True)
+        return state, mine, found, why
+
+    def _money(self, args: dict, notice: str = "") -> dict:
+        """Balances, and the look at whatever history there is."""
+        state, mine, found, why = self._read_money()
         self.info["bank"] = self._bank_state()
         return self._screen(phone_page.money(self.info, state, mine, found, why, notice), "My money")
+
+    def _summary(self) -> tuple[str, str]:
+        """The summary to paste into an AI chat, as the two boxes now stand, or why there is none."""
+        state, _mine, found, why = self._read_money()
+        if not found:
+            return "", why
+        return ai_summary.text(found, state, balances=self.ai["balances"], people=self.ai["people"],
+                               repo=self.info.get("repo", "")), ""
+
+    def _ask_ai(self, args: dict, notice: str = "") -> dict:
+        """The summary, shown whole before it can be copied."""
+        text, why = self._summary()
+        self.info["bank"] = self._bank_state()
+        return self._screen(phone_page.ask_ai(self.info, text, why, self.ai, notice), "Ask Claude")
+
+    def _ask_ai_set(self, args: dict) -> dict:
+        """The form on that screen: what the person wants added. It lasts for this visit and is not saved."""
+        self.ai = {"balances": bool(args.get("balances")), "people": bool(args.get("people"))}
+        return self._ask_ai(args)
+
+    def _ai_copy(self, args: dict) -> dict:
+        """The same text, for the person's own clipboard. Nothing but the summary is handed over: the key is not in it."""
+        text, _why = self._summary()
+        return {"copy": text} if text else self._ask_ai(args)
 
     def _key_screen(self, args: dict, notice: str = "") -> dict:
         if self._stranded():

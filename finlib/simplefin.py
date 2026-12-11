@@ -109,8 +109,8 @@ def _http_message(code: int) -> str:
     return f"SimpleFIN returned an error (code {code}). Try again later."
 
 
-def claim(setup_token: str) -> str:
-    """Trade a one-time setup token for the access URL."""
+def claim_address(setup_token: str) -> str:
+    """The address a setup token says to trade it at. Nothing is sent. Raises SimpleFinError for what is not a token."""
     token = "".join((setup_token or "").split())
     if not token:
         raise SimpleFinError("Paste the setup token from SimpleFIN first.")
@@ -119,9 +119,17 @@ def claim(setup_token: str) -> str:
     except (binascii.Error, UnicodeDecodeError, ValueError):
         raise SimpleFinError("That isn't a SimpleFIN setup token. Copy the whole token from SimpleFIN and try again.") from None
     _checked(claim_url)
+    return claim_url
+
+
+def claim(setup_token: str, send=None) -> str:
+    """Trade a one-time setup token for the access URL.
+
+    send: what makes the request, in place of this file's own (finlib/connector.py has a stricter one)."""
+    claim_url = claim_address(setup_token)
     req = urllib.request.Request(claim_url, data=b"", method="POST", headers={"Content-Length": "0"})
     try:
-        body = _open(req, timeout=60).decode("utf-8", "replace").strip()
+        body = (send(req) if send else _open(req, timeout=60)).decode("utf-8", "replace").strip()
     except SimpleFinError as e:
         if "refused" in str(e):
             raise SimpleFinError("SimpleFIN says this setup token was already used or doesn't exist. If you didn't use it yourself, "
@@ -133,8 +141,11 @@ def claim(setup_token: str) -> str:
     return body
 
 
-def fetch(access_url: str, start: date | None = None, end: date | None = None, balances_only: bool = False) -> dict:
-    """GET /accounts. `end` is exclusive. Raises SimpleFinError with a message safe to show."""
+def fetch(access_url: str, start: date | None = None, end: date | None = None, balances_only: bool = False,
+          send=None) -> dict:
+    """GET /accounts. `end` is exclusive. Raises SimpleFinError with a message safe to show.
+
+    send: what makes the request, in place of this file's own (finlib/connector.py has a stricter one)."""
     parts = _checked(access_url)
     query = [("version", "2")]
     if start:
@@ -150,8 +161,8 @@ def fetch(access_url: str, start: date | None = None, end: date | None = None, b
     login = f"{urllib.parse.unquote(parts.username or '')}:{urllib.parse.unquote(parts.password or '')}".encode()
     req = urllib.request.Request(url, headers={"Authorization": "Basic " + base64.b64encode(login).decode(), "Accept": "application/json"})
     try:
-        return json.loads(_open(req))
-    except json.JSONDecodeError:
+        return json.loads(send(req) if send else _open(req))
+    except (json.JSONDecodeError, UnicodeDecodeError):
         raise SimpleFinError("SimpleFIN sent something unexpected. Try again later.") from None
 
 

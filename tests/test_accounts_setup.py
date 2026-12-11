@@ -33,6 +33,19 @@ class Guess(unittest.TestCase):
                            (None, "bank"), ("Apple Card", "credit")):
             self.assertEqual(accounts_setup.guess_type({"name": name}), kind, name)
 
+    def test_retirement_and_stock_accounts_are_investments_even_with_savings_in_the_name(self):
+        for name in ("EXAMPLE CORP 401(K) SAVINGS AND INVESTMENT PLAN (1234)", "Rollover IRA (1234)", "Roth IRA",
+                     "EXAMPLE ESPP (1234)", "RESTRICTED STOCK (1234)", "403(b) Plan", "401k", "Example Pension Plan"):
+            self.assertEqual(accounts_setup.guess_type({"name": name, "org": "Example Investments"}), "brokerage", name)
+        for name in ("Miramar Savings", "Spirit Checking", "Individual Checking", "Savings 4010"):
+            self.assertEqual(accounts_setup.guess_type({"name": name, "org": "Example Investments"}), "bank", name)
+
+    def test_where_the_name_says_nothing_the_banks_name_is_asked(self):
+        for name, org, kind in (("Pat", "Apple Card (Updated Monthly)", "credit"), ("Account", "Example Investments", "brokerage"),
+                                ("Cash", "Cash App", "bank"), ("Pat", "", "bank"), ("Everyday Checking", "Example Card Services", "bank"),
+                                ("Rewards Visa", "Example Investments", "credit")):
+            self.assertEqual(accounts_setup.guess_type({"name": name, "org": org}), kind, (name, org))
+
     def test_the_banks_name_goes_in_front_unless_it_is_already_there(self):
         self.assertEqual(accounts_setup.label("Example Bank", "Everyday Checking"), "Example Bank Everyday Checking")
         self.assertEqual(accounts_setup.label("Apple", "Apple Card"), "Apple Card")

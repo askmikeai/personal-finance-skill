@@ -10,6 +10,8 @@ Everything stays in this folder. Nothing is uploaded. The one outside connection
 
 **No AI plan either?** A free phone page is being tested. It runs this same program inside your phone's browser, so your files never leave the phone. It reads CSV files, and with a SimpleFIN account it can sync your banks, with the key and the bank data going only between your phone and SimpleFIN. [docs/phone-page.md](docs/phone-page.md) explains it, and says what has not been tried yet.
 
+**Want to ask Claude about your real accounts, on the free Claude plan?** A connector for Claude is being tested. You give Claude your SimpleFIN key once, then say "Check my money" in the Claude app. Your key and your bank data pass through the connector's server on the way, which the phone page never does, so read [docs/claude-connector.md](docs/claude-connector.md) first. It has not been tried from Claude yet.
+
 ## What you get
 
 A dashboard in your web browser with six pages and a Settings button.

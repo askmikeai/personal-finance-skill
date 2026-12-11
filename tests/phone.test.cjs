@@ -826,6 +826,26 @@ async function bank(engine, where) {
     const widths = await page.evaluate(() => [...document.querySelectorAll("#screen .bar")].map((bar) => bar.style.width));
     assert.equal(widths.length > 3 && widths.every((width) => /^\d+(\.\d+)?%$/.test(width)), true);
 
+    // ---- a summary to paste into an AI chat: shown whole, copied as shown, with no key in it, and the bank is asked nothing
+    await button("Make a summary for Claude").click();
+    await heading("Ask Claude").waitFor({ timeout: SLOW });
+    await never("the summary screen");
+    const summary = await page.locator("#screen pre.copytext").textContent();
+    assert.match(summary, /^MY MONEY SUMMARY, made /);
+    assert.equal(summary.includes(`Wells Fargo ${CODE_ACCOUNT}`), true, "a name written as code is plain words in the summary too");
+    assert.doesNotMatch(summary, /4821|7710|5678|Jordan|beta-bridge|ACT-/, "no account number, no person's name, nothing of SimpleFIN's");
+    assert.doesNotMatch(summary, /these files|CSV|export/);
+    assert.equal(await page.locator('#screen a[href="https://claude.ai/new"][target="_blank"]').count(), 1, "Open Claude opens apart from this page");
+    await button("Copy the summary").click();
+    await button("Copied. Now paste it into your chat.").waitFor();
+    assert.equal(await clipboard(page), summary, "the clipboard holds the words that were on the screen, and only those");
+    await page.locator('input[name="people"]').check();
+    await button("Write it again").click();
+    await page.getByText(/Zelle to Jordan Lee/).first().waitFor({ timeout: SLOW });
+    await never("the summary, with names");
+    await button("Back").click();
+    await heading("My money").waitFor({ timeout: SLOW });
+
     // ---- what went to SimpleFIN: the token alone, then the login as a header on three requests, and nothing else
     let asked = await bankAsked(where);
     assert.deepEqual(asked.map((one) => [one.method, one.login, one.body]),
