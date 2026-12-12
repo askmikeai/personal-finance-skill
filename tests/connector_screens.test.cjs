@@ -25,7 +25,8 @@ const CHAT = `<!doctype html><html><head><meta charset="utf-8"><style>
   body { margin: 0; font: 14px system-ui; background: var(--chat); }
   #view { display: block; width: 100%; border: 0; height: 40px; }
 </style></head><body><p>Check my money</p><iframe id="view" sandbox="allow-scripts" title="Money Check"></iframe><script>
-  window.said = []; window.opened = []; window.sizes = []; window.modes = [];
+  window.said = []; window.opened = []; window.sizes = []; window.modes = []; window.messages = []; window.contexts = [];
+  window.refuse = false;          // a chat that turns a page's questions away
   const frame = document.getElementById("view");
   let context = {}, answer = null, next = 900;
   const post = (m) => frame.contentWindow.postMessage(m, "*");
@@ -51,6 +52,13 @@ const CHAT = `<!doctype html><html><head><meta charset="utf-8"><style>
       fit();
     } else if (m.method === "ui/open-link") {
       window.opened.push(m.params.url);
+      post({ jsonrpc: "2.0", id: m.id, result: {} });
+    } else if (m.method === "ui/message") {
+      window.messages.push(m.params);
+      post(window.refuse ? { jsonrpc: "2.0", id: m.id, error: { code: -32000, message: "Message sending denied" } }
+        : { jsonrpc: "2.0", id: m.id, result: {} });
+    } else if (m.method === "ui/update-model-context") {
+      window.contexts.push(m.params);
       post({ jsonrpc: "2.0", id: m.id, result: {} });
     } else if (m.method === "ui/request-display-mode") {
       window.modes.push(m.params.mode);
@@ -119,6 +127,13 @@ async function onAPhone(browser, engine) {
   assert.equal(await view.locator("h1").textContent(), "Money Check");
   assert.ok(await frameHeight(page) <= inlineMax + 1, "the frame never asks for more than the chat shows");
   await shot("today");
+  const seen = async () => page.evaluate(() => window.contexts.map((c) => c.content[0].text));
+  assert.deepEqual(await seen(), ["The person has Money Check's Today screen open."], "Claude is told what is on screen, once");
+
+  // the forecast's limits, picked as a part of their own, open straight to the list
+  await view.locator("#chat-parts button", { hasText: "Check first" }).click();
+  await view.locator("#financial-warnings:not([data-chat-hidden]) details[open]").waitFor();
+  assert.ok(await view.locator("#financial-warnings li").first().isVisible(), "the list, not one more tap");
 
   // the cards, one part of Today at a time
   const parts = await view.locator("#chat-parts button").allTextContents();
@@ -143,9 +158,22 @@ async function onAPhone(browser, engine) {
   await view.locator("#accounts-card .acct, #accounts-card details").first().waitFor();
   await shot("banks");
 
+  // Ask Claude puts a ready question into the chat
+  await view.locator("#chat-parts button", { hasText: "To do" }).click();
+  const group = view.locator("#actions details.act-group").first();       // the made-up to-dos are in groups that open
+  await group.locator("summary").click();
+  const askTodo = group.locator(".btn.ask").first();
+  await askTodo.click();
+  await page.waitForFunction(() => window.messages.length === 1);
+  const [message] = await page.evaluate(() => window.messages);
+  assert.equal(message.role, "user");
+  assert.match(message.content.text, /^Help me with this from my Money Check: ".+"\. What should I do, step by step\?$/);
+  await view.locator("#chat-note:not([hidden])", { hasText: "Asked in the chat." }).waitFor();
+
   // the bill calendar
   await view.locator('#tabs [data-tab="calendar"]').click();
   await view.locator("#chat-parts button").first().waitFor();
+  assert.equal((await seen()).slice(-1)[0], "The person has Money Check's Calendar screen open.");
   const calendarParts = await view.locator("#chat-parts button").allTextContents();
   assert.ok(calendarParts.length >= 2, calendarParts.join(" | "));
   assert.equal(calendarParts[calendarParts.length - 1], "Check first", "what to check before relying on it is a part");
@@ -171,6 +199,8 @@ async function onAPhone(browser, engine) {
   });
   assert.ok(picked.top < picked.bottom - 60, `a picked day's list shows in the chat, not under the fold: ${picked.top} in ${picked.bottom}`);
   assert.equal(picked.totals, "none", "the list takes the place of the month's totals");
+  assert.match((await seen()).slice(-1)[0], /^The person has Money Check's Calendar screen open, with \w+day, \w+ \d+, 20\d\d picked\.$/);
+  assert.equal(await view.locator("#day-panel .day-ask .btn.ask").count(), 1, "a day can be asked about");
   await shot("calendar-day");
   await view.locator("#day-panel button", { hasText: "Close" }).click();
   await view.locator("#day-panel[hidden]").waitFor({ state: "attached" });
@@ -186,6 +216,15 @@ async function onAPhone(browser, engine) {
   await view.locator("#chat-note:not([hidden])").waitFor();
   assert.match(await view.locator("#chat-note").textContent(), new RegExp(SAVED_ON_COMPUTER.replace(/\./g, "\\.")));
   await shot("save");
+
+  // a chat that turns the question away: the button says what to type instead, and stops asking
+  await page.evaluate(() => { window.refuse = true; });
+  const askSub = view.locator("#subs-groups .btn.ask:visible").first();
+  await askSub.click();
+  await view.locator("#chat-note:not([hidden])", { hasText: 'Type this in the chat: "Tell me about the ' }).waitFor();
+  await askSub.click();
+  await page.waitForTimeout(200);
+  assert.equal(await page.evaluate(() => window.messages.length), 2, "once turned away, it is not asked again");
 
   // Claude turns dark
   await page.evaluate(() => window.change({ theme: "dark" }));
@@ -221,6 +260,16 @@ async function onAComputer(browser, engine) {
   assert.equal(await view.locator("#chat-parts").isHidden(), true, "with room for all of it, it is all shown");
   assert.equal(await view.locator("#wallet-card").isVisible(), true);
   assert.equal(await view.locator("#accounts-card").isVisible(), true);
+  // all of Today at once: the forecast's limits are one line that opens, so the money comes first
+  const limits = view.locator("#financial-warnings details");
+  assert.equal(await limits.count(), 1, "the limits fold into one line");
+  assert.match(await limits.locator("summary").textContent(), /^\d+ limits? to check before relying on the forecast$/);
+  assert.ok(await limits.locator("summary").evaluate((s) => s.getBoundingClientRect().height <= 40), "one line, not a box");
+  assert.equal(await limits.evaluate((d) => d.open), false, "closed until asked");
+  assert.equal(await limits.locator("li").first().isVisible(), false);
+  await limits.locator("summary").click();
+  assert.ok(await limits.locator("li").first().isVisible(), "a tap opens it");
+  await limits.locator("summary").click();
   await shot("today");
   await view.locator('#tabs [data-tab="calendar"]').click();
   await view.locator("#calendar-section").waitFor();

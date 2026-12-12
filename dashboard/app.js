@@ -31,6 +31,15 @@
     for (const kid of kids) if (kid != null) n.append(kid);
     return n;
   }
+  // In a Claude chat (chat.js): a button that puts a ready question into the chat, and a note to Claude of what is on
+  // screen. Anywhere else there is no chat, and these do nothing.
+  const askClaude = question => window.MoneyCheckChat && window.MoneyCheckChat.askButton ? window.MoneyCheckChat.askButton(question) : null;
+  function seeing() {
+    const chat = window.MoneyCheckChat, tab = document.querySelector(`#tabs [data-tab="${state.tab}"]`);
+    if (!chat || !chat.looking || !tab) return;
+    const day = state.tab === "calendar" && state.calDay ? `, with ${parseDate(state.calDay).toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric", year: "numeric" })} picked` : "";
+    chat.looking(`The person has Money Check's ${tab.textContent.trim()} screen open${day}.`);
+  }
   const whole = c => money(c, { cents: false });
   const code = t => el("code", { text: t });
   function parseDate(s) { const [y, m, d] = s.split("-").map(Number); return new Date(y, m - 1, d); }
@@ -114,6 +123,13 @@
     }
     const warnings = financialWarnings();
     box.hidden = !warnings.length;
+    if (window.MoneyCheckChat && warnings.length) {    // in a Claude chat: one line that opens, so the money comes first
+      const open = !!box.querySelector("details[open]");
+      box.replaceChildren(el("details", { class: "limits", attrs: open ? { open: "" } : {} },
+        el("summary", { text: `${warnings.length} limit${warnings.length === 1 ? "" : "s"} to check before relying on the forecast` }),
+        el("ul", {}, ...warnings.map(text => el("li", { text })))));
+      return;
+    }
     box.replaceChildren(el("strong", { text: "Check these limits before relying on the forecast:" }),
       el("ul", {}, ...warnings.map(text => el("li", { text }))));
   }
@@ -137,6 +153,7 @@
       if (d.health) { renderBalances(); renderBank(); renderSettings(); }
     }
     applyTab();
+    seeing();
   }
 
   // The card shown on every tab except Settings until the first transactions arrive: what to do next.
@@ -305,6 +322,8 @@
     else if (a.kind !== "review") btns.append(el("button", { class: "btn", text: doneLabel, attrs: { type: "button" }, on: { click: () => act(a, "done") } }));
     if (a.kind !== "habit") btns.append(el("button", { class: "btn quiet", text: "Later", attrs: { type: "button", title: "Hide until tomorrow" },
       on: { click: () => act(a, "later") } }));
+    const q = askClaude(`Help me with this from my Money Check: "${a.title}". What should I do, step by step?`);
+    if (q) btns.append(q);
     return el("article", { class: "action lvl-" + a.level + (compact ? " compact" : "") },
       el("div", { class: "act-main" },
         compact ? null : el("div", { class: "act-top" }, statusBadge(a.level, LEVEL_WORD[a.level]), a.due ? el("span", { class: "due", text: dueText(a.due) }) : null),
@@ -705,6 +724,7 @@
   }
   function autopayText(c, today) {
     if (c.terms_unknown) return "Its due date, minimum and autopay aren't sent by your bank.";
+    if (c.autopay_unknown) return "Autopay: not given";
     if (c.autopay_cents == null) return "No autopay set up";
     const next = nextMonthly(c.autopay_date, today);
     const tail = (next ? ` on ${shortDate(next)}` : "") + (c.pay_from ? ` from ${nickname(c.pay_from)}` : "");
@@ -737,6 +757,8 @@
       info.append(el("p", { class: "pc-note", text: cap(c.minimum_note).replace(/([^.])$/, "$1."), title: c.minimum_note }));
     const flags = c.flags.filter(f => !["Over the limit", "Nearly maxed out"].includes(f.text));   // the meter line says those
     if (flags.length) info.append(el("div", { class: "pc-flags" }, ...flags.map(f => statusBadge(f.level, f.text))));
+    const q = askClaude(`Tell me about my ${c.name} in Money Check: what I owe, what is due and when, and how I could pay it down.`);
+    if (q) info.append(el("p", { class: "pc-ask" }, q));
     return el("div", { class: "pcard" }, face, info);
   }
 
@@ -1122,7 +1144,7 @@
 
   function showDay(key, keep) {
     const panel = $("day-panel"), evs = (state.calByDate.get(key) || []), pd = state.calProj.get(key);
-    if (!keep && state.calDay === key && !panel.hidden) { panel.hidden = true; state.calDay = null; renderCalendar(); return; }
+    if (!keep && state.calDay === key && !panel.hidden) { panel.hidden = true; state.calDay = null; renderCalendar(); seeing(); return; }
     const changed = state.calDay !== key;
     state.calDay = key;
     if (changed && !keep) { renderCalendar(); return; }
@@ -1148,11 +1170,13 @@
       el("div", { class: "day-head" },
         el("div", {}, el("h3", { text: parseDate(key).toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric" }) }),
           evs.length ? el("p", { class: "muted small", text: `Coming in +${money(inSum)} · Going out −${money(outSum)}` }) : ""),
-        el("button", { class: "ghost", text: "Close", attrs: { type: "button" }, on: { click: () => { panel.hidden = true; state.calDay = null; renderCalendar(); } } })),
+        el("button", { class: "ghost", text: "Close", attrs: { type: "button" }, on: { click: () => { panel.hidden = true; state.calDay = null; renderCalendar(); seeing(); } } })),
       pd ? el("p", { class: "day-proj" }, el("strong", { text: `Projected end of day: ${signedWhole(pd.expected_cents)}` }),
         el("span", { class: "muted", text: ` · if spending runs heavy ${signedWhole(pd.low_cents)} · ${projName(state.projAcct).toLowerCase()}` +
           (pd.everyday_cents ? ` · includes about ${whole(pd.everyday_cents)} of everyday spending` : "") })) : null,
-      evs.length ? el("ul", {}, ...rows) : el("p", { class: "muted", text: "Nothing scheduled this day." }));
+      evs.length ? el("ul", {}, ...rows) : el("p", { class: "muted", text: "Nothing scheduled this day." }),
+      (q => q ? el("p", { class: "day-ask" }, q) : null)(askClaude(`Walk me through ${parseDate(key).toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric" })} in my Money Check calendar: what comes in and goes out, and is my balance OK that day?`)));
+    seeing();
   }
 
   function payoffText(x) {
@@ -1319,6 +1343,8 @@
     else if (s.status === "canceled") btns.append(act("Undo", "review", "quiet"));
     else if (s.status === "keep") btns.append(act("Cancel it", "cancel", "quiet"));
     else if (!bill || s.possible) btns.append(act("Keep", "keep"), act("Cancel it", "cancel"));
+    const q = askClaude(`Tell me about the ${plainName(s)} charge in my Money Check (${money(s.typical_cents)} ${PER[s.cadence] || s.cadence.toLowerCase()}): what is it, and how would I cancel it if I wanted to?`);
+    if (q) btns.append(q);
     btns.append(el("button", { class: "linklike", text: open ? "Hide details" : "Details", attrs: { type: "button", "aria-expanded": String(open) },
       on: { click: () => { open ? state.expanded.delete(s.key) : state.expanded.add(s.key); renderSubs(); } } }));
     const more = !open ? null : el("div", { class: "sub-more" },

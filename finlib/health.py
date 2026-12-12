@@ -204,7 +204,8 @@ def card_table(cards: list[dict], txns: list[dict], today: date) -> list[dict]:
             flags.append(("critical", "Autopay is less than the minimum"))
         # terms_unknown: the card's terms were never given (bank sync sends what is owed, not the due date, minimum or
         # autopay), so a missing autopay is unknown, not absent
-        if auto is None and balance > 0 and not c.get("past_due") and not c.get("terms_unknown"):
+        # autopay_unknown: the other terms were given but nobody said whether autopay is on (finlib/connector.py)
+        if auto is None and balance > 0 and not c.get("past_due") and not c.get("terms_unknown") and not c.get("autopay_unknown"):
             flags.append(("warning", "No autopay"))
         if limit and balance / limit >= 0.9 and not (limit and balance > limit):
             flags.append(("serious", "Nearly maxed out"))
@@ -225,7 +226,7 @@ def card_table(cards: list[dict], txns: list[dict], today: date) -> list[dict]:
             "minimum_payment_cleared_for": c.get("minimum_payment_cleared_for"),
             "autopay_cents": None if auto is None else round(auto * 100), "autopay_date": c.get("autopay_date"),
             "pay_from": c.get("pay_from"), "autopay_note": c.get("autopay_note"), "as_of": c.get("as_of"),
-            "terms_unknown": bool(c.get("terms_unknown")),
+            "terms_unknown": bool(c.get("terms_unknown")), "autopay_unknown": bool(c.get("autopay_unknown")),
             "flags": [{"level": l, "text": t} for l, t in flags],
         })
         pay_cents = (round(auto * 100) if auto else 0) or minimum
@@ -340,13 +341,15 @@ def _minimum_reflected_in_balance(card: dict, balances: dict) -> bool:
 
 
 def upcoming_bills(cards: list[dict], streams: list[dict], accounts: dict[str, dict], balances: dict,
-                   pay: dict | None, today: date, days: int = 92, transfers=(), txns=()) -> dict:
+                   pay: dict | None, today: date, days: int = 92, transfers=(), txns=(), planned=()) -> dict:
     """Everything expected in the next weeks: paydays, card payments, bills from bank accounts and
     subscriptions charged to cards. Bank-account events carry a running balance.
 
     A bill from a bank account that is a few days past its day and hasn't come out yet is still coming, so it is
     listed today and marked late (rent that lands days after the 1st). `txns` are the transactions the streams came
-    from: a charge from the same merchant on that account since then means it came out after all."""
+    from: a charge from the same merchant on that account since then means it came out after all.
+    `planned`: payments someone is only thinking about ({date, name, amount_cents, account_id}), added as bills from
+    that account so that the forecast shows what they would change (finlib/connector.py, try_a_payment)."""
     horizon = today + timedelta(days=days)
     events = []
 
@@ -415,6 +418,11 @@ def upcoming_bills(cards: list[dict], streams: list[dict], accounts: dict[str, d
         if t.get("pending_from", True):
             add(d, f"Your transfer to {t['to_name']}", -t["amount_cents"], t["from"], "transfer", note,
                 internal_transfer_id=transfer_id)
+
+    for p in planned:
+        d = _d(p["date"])
+        if today <= d <= horizon:
+            add(d, p["name"], p["amount_cents"], p["account_id"], "bill", p.get("note", ""), planned=True)
 
     order = {"transfer": -1, "pay": 0, "card_payment": 1, "bill": 2, "charge": 3, "due": 4}
     events.sort(key=lambda e: (e["date"], order[e["kind"]]))
@@ -556,7 +564,7 @@ def payoff(balance_cents: int, apr: float | None, payment_cents: int | None) -> 
 # ---------------------------------------------------------------- the checks
 
 def compute(txns: list[dict], streams: list[dict], accounts_list: list[dict], cards_cfg: list[dict],
-            balances: dict, profile: dict, today: date | None = None, transfers=()) -> dict:
+            balances: dict, profile: dict, today: date | None = None, transfers=(), planned=()) -> dict:
     today = today or date.today()
     accounts = {a["id"]: a for a in accounts_list}
     pay = paychecks(txns, today)
@@ -572,7 +580,7 @@ def compute(txns: list[dict], streams: list[dict], accounts_list: list[dict], ca
                 warnings.append(f"{c['name']}: only {c['interest_observations']} recent interest statements observed; enter the APR for a payoff estimate.")
             else:
                 warnings.append(f"{c['name']}: purchase APR is unknown; enter it for a payoff estimate.")
-    bills = upcoming_bills(cards, streams, accounts, balances, pay, today, transfers=transfers, txns=txns)
+    bills = upcoming_bills(cards, streams, accounts, balances, pay, today, transfers=transfers, txns=txns, planned=planned)
 
     gross = round((profile.get("annual_gross_income") or 0) * 100)
     take_home_month = (pay["per_month_cents"] if pay else 0) + other["per_month_cents"]

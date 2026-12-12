@@ -111,14 +111,16 @@ TOOL_TITLE = "MONEY CHECK"
 
 
 def text(found: dict, state: dict | None = None, *, balances: bool = False, people: bool = False, repo: str = "",
-         by_tool: bool = False, names: dict[str, str] | None = None, said: list[str] | tuple = ()) -> str:
+         by_tool: bool = False, names: dict[str, str] | None = None, said: list[str] | tuple = (),
+         forecast: list[str] | tuple = (), cards: bool = False) -> str:
     """The summary, as one piece of plain text.
 
     found: what the look returned (finlib/look.py). state: the sync's own record of the accounts, which is where a
     balance comes from (finlib/simplefin.py, status); it is read only when balances is on.
     by_tool: the text is an answer to Claude's connector (finlib/connector.py), not something a person pastes, so it
     opens and closes in the connector's words. names: what to call each account, by its id here, when the caller
-    already gave them names; an account without one gets its own. said: what SimpleFIN had to say, to pass on."""
+    already gave them names; an account without one gets its own. said: what SimpleFIN had to say, to pass on.
+    forecast: the connector's FORECAST lines (connector_answers.forecast_lines). cards: some card details were given."""
     names = {**account_names(found["accounts"]), **(names or {})}
     kinds = {a["id"]: a["kind"] for a in found["accounts"]}
     owed = {}
@@ -133,7 +135,9 @@ def text(found: dict, state: dict | None = None, *, balances: bool = False, peop
               f"{looks._day(r['from'])} to {looks._day(r['to'])}. Amounts are in US dollars. ")
     if by_tool:
         out = [f"{TOOL_TITLE}, read {looks._day(found['made'])}",
-               "Read just now through SimpleFIN by the Money Check connector" + (f" ({repo})" if repo else "") + ". "
+               "Read through SimpleFIN by the Money Check connector" + (f" ({repo})" if repo else "")
+               + " in the last 10 minutes: one read is reused that long, so follow-up questions don't ask the banks "
+               "again. "
                + covers + "The connector can only read: it cannot sign in anywhere, move money or cancel anything.",
                BANKS_WORDS, "", "== ACCOUNTS =="]
     else:
@@ -153,6 +157,8 @@ def text(found: dict, state: dict | None = None, *, balances: bool = False, peop
     out += [f"- NOTE: {note}" for note in found["notes"]]
     out += [f"WARNING: {w}" for w in found["warnings"]]
     out += [f"SIMPLEFIN SAYS: {line}" for line in said]
+    if by_tool and forecast:
+        out += ["", "== FORECAST =="] + list(forecast)
     out += looks.findings_lines(found, names)
     if by_tool:
         left = ["The SimpleFIN key, and every account number."]
@@ -164,8 +170,11 @@ def text(found: dict, state: dict | None = None, *, balances: bool = False, peop
                         "and a business that goes by a person's name are still named. Call again with people on only "
                         "if the person asks for the names.")
         left += ["The list of transactions. What is sent is the totals, the regular charges, and the few single "
-                 "charges named above.",
-                 "Due dates, credit limits and card interest rates. SimpleFIN does not send them.",
+                 "charges named above. find_payments searches the transactions themselves.",
+                 ("Card due dates, minimums, credit limits, interest rates and autopay, except what the person gave "
+                  "(cards). SimpleFIN does not send them." if cards else
+                  "Card due dates, minimums, credit limits, interest rates and autopay. SimpleFIN does not send them: "
+                  "ask the person, and pass what they say as cards."),
                  "Accounts that are not connected at SimpleFIN or were left out, and anything older than the dates above."]
         out += ["", "== WHAT THIS LEAVES OUT =="] + [f"- {line}" for line in left]
     else:

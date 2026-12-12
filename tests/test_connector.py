@@ -81,6 +81,7 @@ class Case(unittest.TestCase):
         self.wired: list = []                # every request that reached the connector's own sender (see wire)
         self.clock = [5000.0]                # the connector's clock, when a test takes hold of it (see held)
         for name, value in (("GATE", connector._Gate()),        # nothing counted yet
+                            ("HOLD", connector._Hold(seconds=0)),  # nothing kept between calls, unless a test says so
                             ("_opener", self.no_network)):
             patch = mock.patch.object(connector, name, value)
             patch.start()
@@ -175,7 +176,7 @@ class Handshake(Case):
         self.assertEqual((status, out), (202, None))
         status, _head, out = self.rpc({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}, key="")
         tools = {tool["name"]: tool for tool in out["result"]["tools"]}
-        self.assertEqual(sorted(tools), ["check_my_money", "list_my_accounts"])
+        self.assertEqual(sorted(tools), ["check_my_money", "find_payments", "list_my_accounts", "try_a_payment"])
         for tool in tools.values():
             self.assertEqual(tool["inputSchema"]["type"], "object")
             self.assertIs(tool["inputSchema"]["additionalProperties"], False)
@@ -234,7 +235,7 @@ class Reading(Case):
     def test_a_money_check_reads_the_last_months_in_three_requests(self):
         text, wrong = self.call("check_my_money")
         self.assertFalse(wrong, text)
-        self.assertTrue(text.startswith("MONEY CHECK, read Dec 1, 2026\nRead just now through SimpleFIN by the Money Check connector"))
+        self.assertTrue(text.startswith("MONEY CHECK, read Dec 1, 2026\nRead through SimpleFIN by the Money Check connector"))
         for part in ("It covers 8 accounts:", "== ACCOUNTS ==", "- Wells Fargo Checking: bank account,", "$1,750.00 available as of Dec 1, 2026.",
                      "Owes $250.00 as of", "== WORTH A SECOND LOOK ==", "== SUBSCRIPTIONS:", "Netflix", "How to cancel:", "== SPENDING ==",
                      "Zelle to a person", "== WHAT THIS LEAVES OUT ==", "The connector can only read"):
@@ -1169,7 +1170,7 @@ class Hosted(Case):
         status, head, out = self.ask("POST", "/mcp", json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}).encode(),
                                      **{"content-type": "application/json"})
         self.assertEqual((status, head["Content-Type"], head["Content-Length"]), ("200 OK", "application/json", str(len(out))))
-        self.assertEqual(len(json.loads(out)["result"]["tools"]), 2)
+        self.assertEqual(len(json.loads(out)["result"]["tools"]), 4)
         status, head, out = self.ask("POST", "/mcp", json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}).encode())
         self.assertEqual((status, out), ("202 Accepted", b""))
         status, head, out = self.ask("GET", "/")
@@ -1307,7 +1308,7 @@ class Build(unittest.TestCase):
                               capture_output=True, timeout=180)
         self.assertEqual(done.returncode, 0, done.stderr.decode("utf-8", "replace"))
         said = json.loads(done.stdout)
-        self.assertEqual((said["status"], said["tools"], said["runs"], said["version"]), ("200 OK", 2, True, True))
+        self.assertEqual((said["status"], said["tools"], said["runs"], said["version"]), ("200 OK", 4, True, True))
         self.assertEqual(Path(said["from"]).resolve(), (out / "finlib" / "connector.py").resolve(), "it runs the copy in the folder")
         self.assertFalse(said["wrong"], said["check"])
         self.assertIn("It covers 8 accounts:", said["check"], "the whole check ran with only the files the build carried")

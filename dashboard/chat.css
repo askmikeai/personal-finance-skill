@@ -168,6 +168,19 @@ html, body { background: transparent; }
 .viz-root #financial-warnings strong::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; flex: none; }
 .viz-root #financial-warnings ul { margin: 0; padding-left: 15px; }
 .viz-root #financial-warnings li + li { margin-top: 3px; }
+/* in the chat the limits are one line that opens (app.js, renderFinancialWarnings) */
+.viz-root #financial-warnings:has(> details) { padding-top: 8px; padding-bottom: 8px; }
+.viz-root #financial-warnings details > summary { display: flex; align-items: center; gap: 7px; cursor: pointer; list-style: none;
+  font-weight: var(--heading); color: var(--note-text); min-height: 28px; }
+.viz-root #financial-warnings details > summary::-webkit-details-marker { display: none; }
+.viz-root #financial-warnings details > summary::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; flex: none; }
+.viz-root #financial-warnings details > summary::after { content: "Show"; margin-left: auto; font-weight: 400; font-size: 13px; text-decoration: underline; }
+.viz-root #financial-warnings details[open] > summary::after { content: "Hide"; }
+.viz-root #financial-warnings details > ul { margin-top: 6px; }
+/* Ask Claude: quiet, so it never competes with what a screen is for */
+.viz-root .btn.ask { background: transparent; border: 1px solid var(--border); color: var(--muted); }
+.viz-root .btn.ask::before { content: "\2197\FE0E"; margin-right: 5px; font-size: 12px; }
+.viz-root .pc-ask, .viz-root .day-ask { margin: 8px 0 0; }
 .viz-root #bank-alert .badge { background: transparent; padding-left: 0; color: var(--note-text); }
 .viz-root #bank-alert .badge .dot { background: currentColor; }
 .viz-root #bank-alert .linklike { color: var(--note-text); }
