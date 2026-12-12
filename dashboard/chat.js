@@ -3,8 +3,11 @@
    JSON-RPC messages with the window around it (window.parent), never with the network.
 
    The dashboard asks its own server for /api/data and posts choices back to it. In a chat there is no such server.
-   So this file answers /api/data with the data that came with the answer (finlib/connector.py, _pack), and answers
-   every save with a note that choices are saved by the dashboard on the computer. It keeps nothing.
+   So this file answers /api/data with the data that came with the answer (finlib/connector.py, _pack). A choice
+   tapped here (keep or cancel, done or later, a budget limit, a category) goes to Money Check through the chat
+   (tools/call, save_from_screens), where the connector can save it: it keeps the person's choices locked with their
+   own key, and answers with the screens drawn again. Where it can't, or the chat won't pass the call on, a note says
+   what to tell Claude instead. This file keeps nothing itself.
 
    Two things go the other way, both by MCP Apps' own messages: an "Ask Claude" button puts a ready question into the
    chat (ui/message), and which screen is open is passed to Claude for its next answer (ui/update-model-context). */
@@ -56,15 +59,81 @@
     }
   }
   const reply = (body, status) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+  let current = null;                                // the data drawn again after a save
   window.fetch = async function (url, options) {
     const method = String((options && options.method) || "GET").toUpperCase();
-    if (method === "GET" && String(url) === "/api/data") {
-      const data = await arrived;
+    const path = String(url);
+    if (method === "GET" && path === "/api/data") {
+      const data = current || await arrived;
       return reply(data, data.error ? 503 : 200);
+    }
+    if (method === "POST" && SAVES.includes(path)) {
+      let body = {};
+      try { body = JSON.parse((options && options.body) || "{}"); } catch (e) { /* an empty choice */ }
+      return save(path, body);
     }
     note(SAVED_ON_COMPUTER);
     return reply({ ok: false, error: SAVED_ON_COMPUTER }, 200);
   };
+
+  // ---------- a choice tapped here, saved by Money Check through the chat
+  const SAVES = ["/api/status", "/api/action", "/api/budget", "/api/category"];
+  const WAIT = 60000;                                // a save reads the banks again, which can take a while
+  async function save(path, body) {
+    const data = current || await arrived;
+    const chat = (data && data.chat) || {};
+    if (!chat.saving) {
+      note(SAVED_ON_COMPUTER);
+      return reply({ ok: false, error: SAVED_ON_COMPUTER }, 200);
+    }
+    const instead = tellClaude(path, body, data);
+    let result = null;
+    try {
+      result = await Promise.race([
+        ask("tools/call", { name: "save_from_screens", arguments: { path, body, asked: chat.asked || {} } }),
+        new Promise((_, reject) => setTimeout(() => reject(new Error("no answer")), WAIT)),
+      ]);
+    } catch (e) { result = null; }
+    const packed = result && !result.isError && result._meta && result._meta[KEY];
+    if (packed && packed.v === 1 && typeof packed.gzip === "string") {
+      try {
+        const fresh = await unpack(packed);
+        if (fresh && typeof fresh === "object" && Array.isArray(fresh.transactions)) {
+          current = fresh;
+          note("Saved. Money Check remembers it in your next chat too.");
+          return reply({ ok: true }, 200);
+        }
+      } catch (e) { /* said below */ }
+    }
+    const why = result && result.isError && Array.isArray(result.content) && result.content[0] && result.content[0].text;
+    const text = (why ? String(why).slice(0, 300) + " " : "") + instead;
+    note(text);
+    return reply({ ok: false, error: text }, 200);
+  }
+  // What to say to Claude for the same choice, so it is saved anyway (save_my_settings).
+  function tellClaude(path, body, data) {
+    const plain = s => String(s || "").replace(/\s*·\s*\$[\d,.]+/, "").trim();
+    let wish = "";
+    if (path === "/api/status") {
+      const s = (data.recurring || []).find(r => r.key === body.key);
+      const name = s ? plain(s.name) : "that subscription";
+      wish = { keep: `keep ${name}`, cancel: `cancel ${name}`, review: `mark ${name} undecided`, canceled: `mark ${name} cancelled`,
+        ignore: `stop counting ${name} as a subscription` }[body.status] || `keep ${name}`;
+    } else if (path === "/api/action") {
+      const h = data.health || {};
+      const a = [...(h.actions || []), ...(h.actions_hidden || [])].find(x => x.id === body.id);
+      const title = (a && a.title) || body.title || "that to-do";
+      wish = body.status === "done" ? `mark "${title}" done` : body.status === "later" ? `put off "${title}" until tomorrow`
+        : `put "${title}" back on my list`;
+    } else if (path === "/api/budget") {
+      const [category, dollars] = Object.entries(body.limits || {})[0] || ["that category", null];
+      wish = dollars == null || dollars === "" ? `stop tracking a budget for ${category}` : `set my ${category} budget to $${dollars} a month`;
+    } else if (path === "/api/category") {
+      const t = (data.transactions || []).find(x => x.merchant_key === body.merchant_key);
+      wish = `count ${(t && t.merchant) || "that payee"} as ${body.category}`;
+    }
+    return `To save it, tell Claude: "Remember to ${wish}."`;
+  }
 
   // ---------- a save says where saving happens, next to what was tapped
   let tapped = null;

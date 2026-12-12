@@ -12,16 +12,21 @@ It writes dist/connector/ (or --out):
     vercel.json        sends every address to that file and sets how long a request may run (the settings Vercel
                        reads; other hosts ignore it)
     public/robots.txt  asks search engines to stay out
+    requirements.txt   the one package the server installs (connector/requirements.txt): cryptography, which locks
+                       each person's saved choices with their own key
     build.json         who runs this copy, its address, and the commit it was built from. The setup page shows them.
 
 People are told which version of the public code a copy runs, so a copy is built from exactly one commit: with a file
 in finlib/, dashboard/ or connector/ changed or added, nothing is built. --allow-changed builds anyway, for trying something
 out, and the setup page then says the copy is not the public code.
 
-A build into a folder that holds an earlier build replaces those six things and leaves anything else there alone,
+A build into a folder that holds an earlier build replaces those seven things and leaves anything else there alone,
 such as the .vercel folder that ties it to a project at the host.
 
-Nothing in the folder is a secret: the connector holds no key of its own. To put it online with Vercel:
+Nothing in the folder is a secret. Saving people's choices (finlib/locked_box.py) needs three settings at the host,
+never in the folder: MONEY_CHECK_SECRET (a long random secret of this copy's own) and the address and token of a
+Redis database at Upstash (KV_REST_API_URL and KV_REST_API_TOKEN, which Vercel's Upstash integration sets). Without
+them the connector saves nothing and says so. To put it online with Vercel:
 
     cd dist/connector && vercel deploy --prod --project NAME --create-if-missing
 
@@ -62,7 +67,7 @@ HOST_SETTINGS = {"$schema": "https://openapi.vercel.sh/vercel.json",
                  "rewrites": [{"source": "/(.*)", "destination": "/api/index"}],
                  "functions": {"api/index.py": {"maxDuration": 300}}}
 ROBOTS = "User-agent: *\nDisallow: /\n"
-WRITTEN = ("finlib", "dashboard", "api", "public", "vercel.json", "build.json")   # what a build writes, and all a rebuild removes
+WRITTEN = ("finlib", "dashboard", "api", "public", "vercel.json", "requirements.txt", "build.json")   # what a build writes, and all a rebuild removes
 PAGE_FILES = ("index.html", "style.css", "chat.css", "charts.js", "app.js", "chat.js")   # what screens_page.py puts together
 
 
@@ -134,6 +139,7 @@ def build(out: Path, address: str, runs: str, repo: str = REPO, built_from: str 
     (out / "public").mkdir()
     (out / "public" / "robots.txt").write_text(ROBOTS, encoding="utf-8", newline="\n")
     (out / "vercel.json").write_text(json.dumps(HOST_SETTINGS, indent=2) + "\n", encoding="utf-8", newline="\n")
+    shutil.copyfile(ROOT / "connector" / "requirements.txt", out / "requirements.txt")
     made = {"address": address, "runs": runs, "repo": repo, "commit": commit() if built_from is None else built_from}
     (out / "build.json").write_text(json.dumps(made, indent=2) + "\n", encoding="utf-8", newline="\n")
     return made

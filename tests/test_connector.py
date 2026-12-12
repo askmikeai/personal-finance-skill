@@ -176,13 +176,16 @@ class Handshake(Case):
         self.assertEqual((status, out), (202, None))
         status, _head, out = self.rpc({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}, key="")
         tools = {tool["name"]: tool for tool in out["result"]["tools"]}
-        self.assertEqual(sorted(tools), ["check_my_money", "find_payments", "list_my_accounts", "try_a_payment"])
-        for tool in tools.values():
+        self.assertEqual(sorted(tools), ["check_my_money", "find_payments", "forget_me", "list_my_accounts",
+                                         "save_from_screens", "save_my_settings", "try_a_payment"])
+        for name, tool in tools.items():
             self.assertEqual(tool["inputSchema"]["type"], "object")
             self.assertIs(tool["inputSchema"]["additionalProperties"], False)
-            self.assertEqual((tool["annotations"]["readOnlyHint"], tool["annotations"]["destructiveHint"]), (True, False),
-                             "every tool only reads")
-            self.assertIn("Read-only", tool["description"])
+            reads = name in ("check_my_money", "find_payments", "list_my_accounts", "try_a_payment")
+            self.assertEqual(tool["annotations"]["readOnlyHint"], reads, name)
+            self.assertEqual(tool["annotations"]["destructiveHint"], name == "forget_me", "only forget_me deletes")
+            if reads:
+                self.assertIn("Read-only", tool["description"])
         self.assertEqual(self.asked, [], "connecting asks the bank nothing")
 
     def test_a_version_it_does_not_speak_gets_its_newest(self):
@@ -1170,7 +1173,7 @@ class Hosted(Case):
         status, head, out = self.ask("POST", "/mcp", json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}).encode(),
                                      **{"content-type": "application/json"})
         self.assertEqual((status, head["Content-Type"], head["Content-Length"]), ("200 OK", "application/json", str(len(out))))
-        self.assertEqual(len(json.loads(out)["result"]["tools"]), 4)
+        self.assertEqual(len(json.loads(out)["result"]["tools"]), 7)
         status, head, out = self.ask("POST", "/mcp", json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}).encode())
         self.assertEqual((status, out), ("202 Accepted", b""))
         status, head, out = self.ask("GET", "/")
@@ -1213,7 +1216,7 @@ class Build(unittest.TestCase):
         self.assertEqual(made, {"address": "https://money.example/mcp", "runs": "Example Class",
                                 "repo": "https://github.com/example/money", "commit": "abc123"})
         self.assertEqual(json.loads((out / "build.json").read_text(encoding="utf-8")), made)
-        self.assertEqual(sorted(p.name for p in out.iterdir()), ["api", "build.json", "dashboard", "finlib", "public", "vercel.json"])
+        self.assertEqual(sorted(p.name for p in out.iterdir()), ["api", "build.json", "dashboard", "finlib", "public", "requirements.txt", "vercel.json"])
         self.assertEqual(sorted(p.name for p in (out / "dashboard").iterdir()), sorted(self.build.PAGE_FILES))
         needed = self.build.needed()
         self.assertEqual(sorted(p.name for p in (out / "finlib").iterdir()), sorted(["__init__.py", *(f"{name}.py" for name in needed)]))
@@ -1308,7 +1311,7 @@ class Build(unittest.TestCase):
                               capture_output=True, timeout=180)
         self.assertEqual(done.returncode, 0, done.stderr.decode("utf-8", "replace"))
         said = json.loads(done.stdout)
-        self.assertEqual((said["status"], said["tools"], said["runs"], said["version"]), ("200 OK", 4, True, True))
+        self.assertEqual((said["status"], said["tools"], said["runs"], said["version"]), ("200 OK", 7, True, True))
         self.assertEqual(Path(said["from"]).resolve(), (out / "finlib" / "connector.py").resolve(), "it runs the copy in the folder")
         self.assertFalse(said["wrong"], said["check"])
         self.assertIn("It covers 8 accounts:", said["check"], "the whole check ran with only the files the build carried")

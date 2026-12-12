@@ -279,9 +279,10 @@ class Forecast(Case):
         status, _head, out = self.rpc({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}, key="")
         tools = {t["name"]: t for t in out["result"]["tools"]}
         self.assertEqual(tools["try_a_payment"]["inputSchema"]["required"], ["amount"])
-        self.assertTrue(all(t["annotations"]["readOnlyHint"] for t in tools.values()))
-        self.assertTrue(all("_meta" not in t for name, t in tools.items() if name != "check_my_money"),
-                        "only the money check has screens")
+        self.assertTrue(all(tools[name]["annotations"]["readOnlyHint"]
+                            for name in ("check_my_money", "find_payments", "try_a_payment", "list_my_accounts")))
+        self.assertTrue(all("resourceUri" not in t.get("_meta", {}).get("ui", {}) for name, t in tools.items()
+                            if name != "check_my_money"), "only the money check has screens")
 
 
 class Kept(Case):

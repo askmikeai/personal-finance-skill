@@ -33,7 +33,9 @@ Read this before you use anyone's copy, including ours.
   - The names of people you paid, or who paid you, through Zelle, Venmo, Cash App or Apple Cash. They are written as "a person" unless you ask Claude to include them.
 - **What it cannot leave out:** someone you paid another way (a check, PayPal, a transfer at the bank) and a business that goes by a person's name, such as a doctor's office, are named like any shop. The program cannot tell them from a shop. The answer says so itself.
 - **Names are the banks' words.** The names of accounts and shops in the answer were written by banks and shops, not by you or by this program. The connector takes out characters that cannot be seen, cuts very long names, and tells Claude in every answer to treat them as data and never as instructions. It cannot check what a name says.
-- **It can only read.** SimpleFIN gives read-only access, and the connector has no tool that changes anything. It cannot move money, cancel anything or sign in anywhere.
+- **It keeps only the choices you ask it to remember, locked with your key.** Where the copy you use has saving set up, Claude can save your choices: accounts to leave out, an account's kind or nickname, card details, keep or cancel, to-dos done or put off, category fixes, budget limits, and the day of your last check. Never a balance or a payment. Each person's choices sit in one record of a Redis database (Upstash), under a one-way scramble of their key with the server's own secret, encrypted (AES-256-GCM) with a key made from their key and that secret. So the database alone shows nothing, and records can't be told apart or tied to anyone. A record unused for 13 months deletes itself. What this does not guard against: whoever runs the server sees your key while it answers, as for every tool, so it protects against a leak of the database, not a broken-into server. A new SimpleFIN key starts with nothing saved.
+- **Delete them any time:** ask Claude to "forget my saved choices", or paste your key on the setup page and tap Delete.
+- **It reads, and it saves only those choices.** SimpleFIN gives read-only access. The connector cannot move money, cancel anything or sign in anywhere.
 - **You can switch it off.** Turn the connection off at SimpleFIN and the key stops working everywhere. Removing the connector in Claude removes the saved key from Claude.
 
 The [free phone page](phone-page.md) is the other way to do this, and the more private one: there the key and your bank data stay on your phone, and Claude only sees a summary if you copy it into a chat yourself. The connector is easier to use and goes through more hands.
@@ -60,8 +62,11 @@ Already traded your token somewhere else, such as on the [phone page](phone-page
 - **"List my accounts"** names the accounts SimpleFIN has for you, with a guess at what each one is. No transactions are read.
 - **"What did I spend at Trader Joe's last month?"** Claude searches your payments by words, category, account, dates and amount, and gets each match (its date, the payee as the screens name it, the amount, the account's name and the category) with totals by payee, category and month. At most 200 are listed at a time; the totals count all of them.
 - **"Can I afford $200 on Friday?"** Claude tries the payment on the forecast: how much is left to spend until payday, the lowest balance ahead, and the first day an account would go below $0, with and without it. It can be once or every month.
-- **Your cards' details.** SimpleFIN does not send due dates, minimums, credit limits, interest rates or autopay. Tell Claude ("my Capital One is due on the 8th, the minimum is $35 and autopay pays the minimum") and it passes them with the check, so the forecast, the card pictures and payoff times use them. They are used in that conversation only: the next one starts without them.
-- **Leave an account out,** or correct a wrong guess: "Check my money, but leave out the savings account", or "that one is a credit card".
+- **Your cards' details.** SimpleFIN does not send due dates, minimums, credit limits, interest rates or autopay. Tell Claude ("my Capital One is due on the 8th, the minimum is $35 and autopay pays the minimum") and it passes them with the check, so the forecast, the card pictures and payoff times use them. Say "remember that" and they are saved for every chat after; otherwise they count for that conversation only.
+- **Leave an account out,** or correct a wrong guess: "Check my money, but leave out the savings account", or "that one is a credit card". "Always leave it out" saves it.
+- **"Remember to keep Netflix"**, "mark that to-do done", "count Trader Joe's as Dining", "set my Groceries budget to $300 a month", "call this account Bills": Claude saves each one, and every later check uses it without being told again. A money check lists what is saved, the to-dos by name, and what is new since your last check.
+- **"Forget my saved choices"** deletes everything kept for your key.
+- **On a computer:** the setup page's **Download my saved choices** gives a file, and `python3 fin.py settings-import FILE` puts those choices into the dashboard there (`--dry-run` only says what would change). A choice made on the computer after the one in the file stays.
 
 Limits:
 
@@ -70,6 +75,7 @@ Limits:
 - One money check may take up to two and a half minutes of waiting for SimpleFIN before the connector gives up and says so. It is usually a few seconds.
 - Only US dollar accounts are read.
 - Card due dates, minimums, credit limits and interest rates come only from what you tell Claude, as above. The daily check by itself is on the computer version.
+- Saving needs the copy you use to have it set up (a database and a secret of its own, below). Without it, Claude says nothing was saved, and choices stay with the computer version.
 - Dates are the server's, which may be a few hours ahead of yours.
 - It is information, not financial advice.
 
@@ -87,9 +93,9 @@ On a phone there is little room, so the screens show one part at a time, with a 
 - **Claude knows what is open.** The screens tell Claude which tab, and which calendar day, is open, so "what is this?" works.
 - **The forecast's limits** are one line at the top that opens, so your money comes first.
 
-What they don't do:
+What they do and don't do:
 
-- **Save anything.** Keep or cancel, budget limits and settings are saved by the dashboard on a computer. Tapping one in the chat says so.
+- **Save your settings page.** Keep or cancel, done or later, budget limits and a payment's category tapped in the chat are saved through Claude (the screens ask Money Check, the way MCP Apps let a page call its own connector), and the screens are drawn again with the choice in place. If the chat won't pass that on, the screens say what to tell Claude instead, for example: "Remember to keep Netflix." The Settings tab stays on the computer.
 - **Load anything.** The page is one file, sent by the connector, and asks no address for anything. A link, such as a cancel page, opens only after the chat asks you.
 - **Show what the answer leaves out.** No account numbers, SimpleFIN ids or the bank's own lines. People paid through an app such as Zelle are not named unless you ask Claude to name them.
 
@@ -101,7 +107,7 @@ Limits:
 
 ## Run your own copy
 
-The server is plain Python with no packages to install: `finlib/connector.py` and the parts of the program it loads. It needs a public `https` address, because Claude only connects to those.
+The server is plain Python and one package, `cryptography` (pinned in `connector/requirements.txt`, which the build copies for the host to install), used only to lock saved choices: `finlib/connector.py` and the parts of the program it loads. It needs a public `https` address, because Claude only connects to those.
 
 ```
 python3 connector/build.py --address https://NAME.vercel.app/mcp --runs "Your name"
@@ -109,7 +115,9 @@ cd dist/connector
 vercel deploy --prod --project NAME --create-if-missing
 ```
 
-`connector/build.py` writes `dist/connector/`: the files of the program the connector loads, one entry file, the host's settings, and `build.json`, which holds the address, who runs it and the commit it was built from. The setup page shows those. Nothing in the folder is a secret, because the server has no key of its own.
+`connector/build.py` writes `dist/connector/`: the files of the program the connector loads, one entry file, the host's settings, `requirements.txt`, and `build.json`, which holds the address, who runs it and the commit it was built from. The setup page shows those. Nothing in the folder is a secret.
+
+**To let people save their choices,** give the copy three settings at the host, never in the folder: `MONEY_CHECK_SECRET`, a long random secret of this copy's own (at least 32 characters; changing it later makes every saved record unreadable), and a Redis database at Upstash, as `KV_REST_API_URL` and `KV_REST_API_TOKEN` (what Vercel's Upstash integration sets; `UPSTASH_REDIS_REST_URL` and `UPSTASH_REDIS_REST_TOKEN` work too). Without all three, nothing is saved and the connector says so. Each record is at most 64 KB; every check reads and writes one record.
 
 A copy is built from exactly one commit, because its setup page tells people which version of the public code it runs. With a file in `finlib/` or `connector/` changed or added, nothing is built. `--allow-changed` builds anyway, for trying something out, and the setup page of such a copy says it is not the public code.
 
@@ -138,6 +146,15 @@ If you run a copy for other people, you are holding their trust: their keys and 
   - two accounts with one name stay apart and keep their numbers, and what the answer says it leaves out is what it leaves out;
   - the setup page trades a token once, runs one small script of its own on each of its two pages, loads nothing from anywhere, and does not read a form sent from another website;
   - a built copy does a whole money check with only the files the build carried.
+- Saved choices (`tests/test_locked_box.py` and `tests/test_connector_memory.py`, with a stand-in database in memory):
+  - a record can't be read without both the person's key and the server's secret, holds no key, name or choice in readable form, and doesn't open when copied under another name or damaged;
+  - two keys never see each other's choices, and forget_me deletes only that key's record;
+  - a record is at most 64 KB and is set to delete itself after 13 months unsaved;
+  - every kind of choice is kept and used by the next call without being passed again, a request is used whole or not at all, and a name that fits nothing saves nothing;
+  - accounts keep their ids whatever is left out, so a choice stays with its account; an account's old name still finds it after a nickname;
+  - a tap on the screens is saved through the chat and drawn again, keeping what that chat left out, and the screens say what to tell Claude when the chat won't pass it on (in both browser engines);
+  - the setup page downloads and deletes only with the key and never for a form sent from another website;
+  - `fin.py settings-import` puts each choice where the dashboard keeps its own, changes nothing with `--dry-run`, and keeps a newer choice made on the computer.
 - The screens (`tests/test_connector.py`, `tests/test_screens_page.py` and `tests/connector_screens.test.cjs`):
   - the screens' data holds nothing the answer leaves out: no key, account number, SimpleFIN id or the bank's own lines, and no one paid through an app by name unless asked;
   - an answer that would carry the key in its screens is not sent, and a read too long to carry leaves out its oldest whole days;

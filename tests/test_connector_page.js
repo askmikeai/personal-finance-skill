@@ -14,11 +14,11 @@ function script(name) {
   return found[1];
 }
 
-// The page with the token box: one form, one button.
-function tokenPage() {
+// The page with the token box: one form, one button. The same page has the form for saved choices (action).
+function tokenPage(action = "/key") {
   const heard = { document: {}, window: {} };
   const button = { disabled: false, textContent: "Get my key" };
-  const form = { querySelector: what => (what === "button" ? button : null) };
+  const form = { getAttribute: name => (name === "action" ? action : null), querySelector: what => (what === "button" ? button : null) };
   vm.runInNewContext(script("_ONCE"), {
     document: { addEventListener: (kind, fn) => { heard.document[kind] = fn; },
       querySelector: what => (what === "form button" ? button : null) },
@@ -42,6 +42,13 @@ test("the token form is sent once, however often the button is tapped", () => {
   assert.deepEqual([page.button.disabled, page.button.textContent], [true, "Asking SimpleFIN. Keep this page open."]);
   assert.equal(page.tap(), false, "a second tap sends nothing: a token works once");
   assert.equal(page.tap(), false);
+});
+
+test("the saved-choices form on the same page is left alone: it can be sent again, and says nothing of SimpleFIN", () => {
+  const page = tokenPage("/settings/download");
+  assert.equal(page.tap(), true);
+  assert.equal(page.tap(), true, "a download leaves the page where it is, so it can be asked again");
+  assert.deepEqual([page.button.disabled, page.button.textContent], [false, "Get my key"]);
 });
 
 test("a page brought back with Back can be used again", () => {

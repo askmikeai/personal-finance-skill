@@ -71,11 +71,13 @@ def propose(listed: list[dict], mine: list[dict]) -> list[dict]:
     return rows
 
 
-def save(config_dir: Path, rows: list[dict], chosen: dict[str, str]) -> int:
+def save(config_dir: Path, rows: list[dict], chosen: dict[str, str], ids: dict[str, str] | None = None) -> int:
     """Make an account here for each row the person wants read, and leave the others out.
 
     rows: what propose() returned. chosen: {a row's "sf": bank | credit | brokerage | skip}. A row with no choice
-    keeps the kind it was shown with. Rows already settled are not touched. Returns how many accounts were made."""
+    keeps the kind it was shown with. Rows already settled are not touched. ids: {a row's "sf": the id to give its
+    account here}, for a caller that needs the same id every time (the connector); by default the next free one.
+    Returns how many accounts were made."""
     config_dir = Path(config_dir)
     accounts = simplefin.my_accounts(config_dir)
     taken = {a["id"] for a in accounts}
@@ -90,8 +92,9 @@ def save(config_dir: Path, rows: list[dict], chosen: dict[str, str]) -> int:
             if not row.get("left_out"):     # one left out earlier is already written down as that
                 matches[row["sf"]] = SKIP
             continue
-        ident = f"sf-{following}"
-        following += 1
+        ident = (ids or {}).get(row["sf"]) or f"sf-{following}"
+        if ident == f"sf-{following}":
+            following += 1
         made += 1
         accounts.append({"id": ident, "name": row["name"], "institution": row["org"], "type": kind, "folder": ident})
         matches[row["sf"]] = ident

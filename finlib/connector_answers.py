@@ -142,6 +142,22 @@ def payments_text(found: list[dict], *, read: int, span: dict | None, asked: lis
 
 # ------------------------------------------------------------------ the forecast
 
+def since_lines(transactions: list[dict], last_check: str, names: dict[str, str]) -> list[str]:
+    """The NEW SINCE YOUR LAST CHECK section: what is dated after the day of the last check, with the biggest few."""
+    after = [t for t in transactions if t["date"] > last_check]
+    lines = [f"== NEW SINCE YOUR LAST CHECK ON {day(last_check).upper()} =="]
+    if not after:
+        return lines + ["- Nothing dated after it."]
+    out = sum(-t["amount_cents"] for t in after if t["amount_cents"] < 0)
+    came = sum(t["amount_cents"] for t in after if t["amount_cents"] > 0)
+    lines.append(f"- {len(after)} transaction{'' if len(after) == 1 else 's'} dated after it: {dollars(out)} out, "
+                 f"{dollars(came)} in. The biggest:")
+    for t in sorted(after, key=lambda t: (-abs(t["amount_cents"]), t["date"]))[:5]:
+        lines.append(f"- {day(t['date'])} · {t.get('merchant') or 'Unnamed'} · {dollars(t['amount_cents'], sign=True)} · "
+                     f"{names.get(t['account_id'], 'An account')}")
+    return lines
+
+
 def _facts(view: dict) -> dict | None:
     """The lowest balance a projection view expects, and the first day below $0, both as expected and as when
     spending runs heavy (the projection's cautious line)."""

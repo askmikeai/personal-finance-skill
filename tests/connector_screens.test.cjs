@@ -27,6 +27,7 @@ const CHAT = `<!doctype html><html><head><meta charset="utf-8"><style>
 </style></head><body><p>Check my money</p><iframe id="view" sandbox="allow-scripts" title="Money Check"></iframe><script>
   window.said = []; window.opened = []; window.sizes = []; window.modes = []; window.messages = []; window.contexts = [];
   window.refuse = false;          // a chat that turns a page's questions away
+  window.calls = []; window.callAnswer = null;   // the page's tools/call, and what the connector answers it
   const frame = document.getElementById("view");
   let context = {}, answer = null, next = 900;
   const post = (m) => frame.contentWindow.postMessage(m, "*");
@@ -60,6 +61,10 @@ const CHAT = `<!doctype html><html><head><meta charset="utf-8"><style>
     } else if (m.method === "ui/update-model-context") {
       window.contexts.push(m.params);
       post({ jsonrpc: "2.0", id: m.id, result: {} });
+    } else if (m.method === "tools/call") {
+      window.calls.push(m.params);
+      post(window.callAnswer ? { jsonrpc: "2.0", id: m.id, result: window.callAnswer }
+        : { jsonrpc: "2.0", id: m.id, error: { code: -32000, message: "Tool calls from the page are not allowed" } });
     } else if (m.method === "ui/request-display-mode") {
       window.modes.push(m.params.mode);
       const width = context.containerDimensions.width;
@@ -287,6 +292,45 @@ async function onAComputer(browser, engine) {
   await page.close();
 }
 
+// Where Money Check can save (a stand-in store, tests/screens_fixture.py), a tap goes to it through the chat
+// (tools/call) and the screens are drawn again from its answer. A chat that won't pass the call on gets a note that
+// says what to tell Claude instead.
+async function savesThroughTheChat(browser, engine) {
+  if (!ANSWERS.saving) {
+    console.log(`${engine}: saving from the screens not tried: the cryptography package is not installed`);
+    return;
+  }
+  const { page, view, asked, errors, shot } = await open(browser, engine, { width: 900, height: 900 }, ANSWERS.saving, {
+    theme: "light", displayMode: "inline", availableDisplayModes: ["inline", "fullscreen"], platform: "web",
+    containerDimensions: { width: 760 },
+  }, "saving");
+  await view.locator("#subtitle").filter({ hasText: "transactions" }).waitFor({ timeout: 20_000 });
+  await view.locator('#tabs [data-tab="subs"]').click();
+  const netflix = () => view.locator("#subs-groups article.sub-card:visible").filter({ hasText: "Netflix" }).first();
+  await netflix().waitFor();
+
+  // turned away: nothing changes, and the note says what to tell Claude
+  await netflix().locator("button", { hasText: /^Keep$/ }).click();
+  await view.locator("#chat-note:not([hidden])", { hasText: 'To save it, tell Claude: "Remember to keep Netflix."' }).waitFor();
+  const first = await page.evaluate(() => window.calls[0]);
+  const want = ANSWERS.saved_request;
+  assert.equal(first.name, "save_from_screens");
+  assert.deepEqual(first.arguments, { path: want.path, body: want.body, asked: want.asked }, "what the dashboard sends, as it sends it");
+  assert.equal(await netflix().locator("button", { hasText: /^Keep$/ }).count(), 1, "nothing changed");
+
+  // passed on: Money Check's answer draws the screens again, with Netflix kept
+  await page.evaluate((answer) => { window.callAnswer = answer; }, ANSWERS.saved);
+  await netflix().locator("button", { hasText: /^Keep$/ }).click();
+  await view.locator("#chat-note:not([hidden])", { hasText: "Saved. Money Check remembers it in your next chat too." }).waitFor();
+  await netflix().locator("button", { hasText: "Cancel it" }).waitFor();
+  assert.equal(await netflix().locator("button", { hasText: /^Keep$/ }).count(), 0, "kept: only Cancel it is left");
+  assert.equal(await page.evaluate(() => window.calls.length), 2);
+  await shot("saved");
+  assert.deepEqual(asked, []);
+  assert.deepEqual(errors, []);
+  await page.close();
+}
+
 // Claude can hand the page its own design tokens (MCP Apps: hostContext.styles). The page takes them, by name, and
 // nothing that could load something from elsewhere.
 async function inClaudesLook(browser, engine) {
@@ -356,9 +400,10 @@ async function withoutScreens(browser, engine) {
     try {
       await onAPhone(browser, engine);
       await onAComputer(browser, engine);
+      await savesThroughTheChat(browser, engine);
       await inClaudesLook(browser, engine);
       await withoutScreens(browser, engine);
-      console.log(`${engine}: the screens draw in a chat, in its look, a part at a time on a phone, and ask nothing of the network`);
+      console.log(`${engine}: the screens draw in a chat, in its look, a part at a time on a phone, save through the chat, and ask nothing of the network`);
     } finally {
       await browser.close();
     }

@@ -205,6 +205,20 @@ def cmd_look(args) -> None:
         print(f"\nPAGE: the same look as one page you can open in a browser or on a phone: {page}")
 
 
+def cmd_settings_import(args) -> None:
+    from finlib import settings_import
+    p = paths(False)
+    try:
+        saved = settings_import.read(Path(args.file))
+    except settings_import.NotSettings as exc:
+        sys.exit(str(exc))
+    lines = settings_import.run(saved, config_dir=ROOT / "config", db_path=p["db"], rules_path=p["rules"],
+                                write=not args.dry_run)
+    print("\n".join(lines) if lines else "Nothing to change: this dashboard already has these choices.")
+    if args.dry_run:
+        print("\nNothing was changed (--dry-run).")
+
+
 def cmd_demo(args) -> None:
     demo_data.make_demo(ROOT)
     p = paths(True)
@@ -224,13 +238,17 @@ def main() -> None:
                             ("counseling-prep", "write reports/credit-counseling-prep.md for a credit counseling session"),
                             ("connect", "connect your banks through SimpleFIN (asks for a setup token)"),
                             ("sync", "pull new transactions and balances from SimpleFIN"),
-                            ("brief", "print today's briefing: balances, what comes out, what to do, what's new")):
+                            ("brief", "print today's briefing: balances, what comes out, what to do, what's new"),
+                            ("settings-import", "bring in the choices saved by Money Check in Claude (a file from its setup page)")):
         sp = sub.add_parser(name, help=help_text)
         if name == "sync":
             sp.add_argument("--force", action="store_true", help="sync even if the last sync was recent")
         if name == "brief":
             sp.add_argument("--peek", action="store_true", help="don't mark what's new as seen")
-        if name not in ("demo", "cancel-guide", "counseling-prep", "connect", "sync", "brief"):
+        if name == "settings-import":
+            sp.add_argument("file", help="the file downloaded from Money Check's setup page")
+            sp.add_argument("--dry-run", action="store_true", help="only say what would change")
+        if name not in ("demo", "cancel-guide", "counseling-prep", "connect", "sync", "brief", "settings-import"):
             sp.add_argument("--demo", action="store_true", help="use the fake demo data")
         if name == "serve":
             sp.add_argument("--port", type=int, default=8765)
@@ -271,6 +289,8 @@ def main() -> None:
         cmd_sync(args)
     elif args.cmd == "brief":
         cmd_brief(args)
+    elif args.cmd == "settings-import":
+        cmd_settings_import(args)
 
 
 if __name__ == "__main__":

@@ -17,3 +17,6 @@ __pycache__/
 .DS_Store
 .claude/
 node_modules/
+
+# A local Python environment for the connector server's one package (cryptography)
+.venv/
