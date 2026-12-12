@@ -22,8 +22,9 @@ from pathlib import Path
 
 DASHBOARD = Path(__file__).resolve().parents[1] / "dashboard"
 TITLE = "Money Check"
-FOOTER = ("Read from your banks through SimpleFIN by Money Check, just now, and kept nowhere: these screens come with "
-          "this answer. To save choices, continue on the dashboard on your computer.")
+FOOTER = ("Read from your banks through SimpleFIN by Money Check in the last 10 minutes, held only in its memory for "
+          "that long and never written anywhere: these screens come with this answer. To save choices, continue on "
+          "the dashboard on your computer.")
 # The dashboard's dark colors, which it uses when the device is dark: in the chat they are used when Claude is dark.
 _DARK = re.compile(r'@media \(prefers-color-scheme: dark\) \{\s*:root:where\(:not\(\[data-theme="light"\]\)\) '
                    r'\.viz-root \{(?P<colors>[^{}]*)\}\s*\}')

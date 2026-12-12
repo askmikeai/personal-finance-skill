@@ -4,7 +4,10 @@
 
    The dashboard asks its own server for /api/data and posts choices back to it. In a chat there is no such server.
    So this file answers /api/data with the data that came with the answer (finlib/connector.py, _pack), and answers
-   every save with a note that choices are saved by the dashboard on the computer. It keeps nothing. */
+   every save with a note that choices are saved by the dashboard on the computer. It keeps nothing.
+
+   Two things go the other way, both by MCP Apps' own messages: an "Ask Claude" button puts a ready question into the
+   chat (ui/message), and which screen is open is passed to Claude for its next answer (ui/update-model-context). */
 (function () {
   "use strict";
   const PROTOCOL = "2026-01-26";
@@ -185,6 +188,8 @@
       return b;
     }));
     parts.forEach((part, i) => { if (i !== pick) part.els.forEach(el => el.setAttribute("data-chat-hidden", "")); });
+    const limits = $("financial-warnings"), fold = limits && limits.querySelector("details");
+    if (fold && parts[pick].els.includes(limits)) fold.open = true;     // picked as a part of its own: the list, not one more tap
     inView(bar, bar.children[pick]);
     edges(bar);
     // what is left of the frame for the part, under the header and the buttons, with room for the line under it
@@ -330,5 +335,33 @@
   arrived.then(() => setTimeout(relayout, 0));
   // app.js asks here before it would open Settings, which saves to the computer
   const onComputer = what => note(`${what} on the dashboard on your computer. In the chat, these screens show your money and change nothing.`);
-  window.MoneyCheckChat = { relayout, onComputer };
+
+  // ---------- a question for Claude, put into the chat by a button (ui/message). The chat may ask the person first,
+  // or not take messages from a page at all: then the button says what to type instead, from then on.
+  let asking = true;
+  const typeThis = question => note(`Type this in the chat: "${question}"`);
+  function askButton(question) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "btn small ask";
+    b.textContent = "Ask Claude";
+    b.title = question;
+    b.addEventListener("click", () => {
+      if (!asking) return typeThis(question);
+      let answered = false;
+      ask("ui/message", { role: "user", content: { type: "text", text: question } })
+        .then(() => { answered = true; note("Asked in the chat."); },
+              () => { answered = true; asking = false; typeThis(question); });
+      setTimeout(() => { if (!answered) note(`If nothing shows up in the chat, type: "${question}"`); }, 8000);
+    });
+    return b;
+  }
+  // ---------- what is on screen, for Claude's next answer (ui/update-model-context): the same words once only
+  let seen = "";
+  function looking(text) {
+    if (!text || text === seen || window.parent === window) return;
+    seen = text;
+    ask("ui/update-model-context", { content: [{ type: "text", text }] }).catch(() => {});
+  }
+  window.MoneyCheckChat = { relayout, onComputer, askButton, looking };
 })();

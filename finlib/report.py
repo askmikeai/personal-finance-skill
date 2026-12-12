@@ -80,8 +80,9 @@ def carry_saved(streams: list[dict], statuses: dict[str, dict]) -> None:
         statuses[s["key"]] = saved
 
 
-def build(conn, demo: bool = False, config_dir: Path | None = None, today: date | None = None) -> dict:
-    """today: the day the money health is worked out for; the computer's date when not given."""
+def build(conn, demo: bool = False, config_dir: Path | None = None, today: date | None = None, planned=()) -> dict:
+    """today: the day the money health is worked out for; the computer's date when not given. planned: payments
+    someone is only thinking about, which the forecast counts as bills (health.upcoming_bills); none on the dashboard."""
     accounts = [dict(r) for r in conn.execute("SELECT id, name, institution, type FROM accounts ORDER BY rowid")]
     txns = [dict(r) for r in conn.execute(
         "SELECT id, account_id, date, description, merchant, merchant_key, amount_cents, category, kind "
@@ -145,7 +146,7 @@ def build(conn, demo: bool = False, config_dir: Path | None = None, today: date 
                                   "to_name": nick.get(info["to"], info["to"])})
         money_health = health.compute(
             txns, streams, acct_rows, cards_cfg, balances,
-            profile, today, transfers=transfers)
+            profile, today, transfers=transfers, planned=planned)
         own_last4 = {l4: a["id"] for a in tracked_accounts for l4 in a.get("last4", [])}
         money_health["projection"] = forecast.build(txns, streams, accounts_by_id, own_last4, money_health["bills"], balances,
                                                     (money_health["income"].get("pay") or {}).get("source"), today)

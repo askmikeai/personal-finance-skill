@@ -4,7 +4,7 @@ This is the way to ask Claude about your real accounts from your phone without p
 
 SimpleFIN is the only cost: $1.50 a month, paid to SimpleFIN.
 
-It is a test version. It has been tried on a computer against SimpleFIN's public test bank, and by sending it the requests Claude sends. **It has not been tried from Claude itself yet,** on any plan or any phone. That is the next step.
+It is a test version. It has been tried with real accounts in Claude on the web and in the iPhone Claude app (December 11, 2026), on a paid Claude account. **It has not been tried on a free Claude account yet.**
 
 It is for a personal Claude account: Free, Pro or Max. **Do not add it on a Team or Enterprise plan.** There an Owner adds a connector for the whole organization, and Anthropic's page says "everyone in the organization uses that credential". One person's bank key would then be used for every member's requests.
 
@@ -22,13 +22,14 @@ Read this before you use anyone's copy, including ours.
 
 - **Claude keeps your key.** It is saved in the connector's settings on your Claude account, at Anthropic. Claude does not show it again.
 - **The connector's server sees your key and what your banks send,** every time Claude checks your money. Whoever runs the copy you use could change it to keep them. The setup page names who runs it and the version of this code it was built from. **Use a copy only if you trust who runs it,** or run your own (below).
-- **Once it has answered, the server keeps nothing.** No key, no bank data and no request is saved or written to a log by this code. While it answers, what your banks sent sits in a working folder in the server's temporary storage, and the folder is removed before the answer goes out. Your key is never written to that folder.
-- **One exception to "keeps nothing":** if the host stops the server halfway through a request, that folder is left behind with your bank data in it (not your key). The next request of any kind that arrives more than five minutes later removes it, and so does the host when it recycles the machine. Until then it is on the host's disk.
+- **It keeps what your banks sent for up to 10 minutes, in memory only.** So that a follow-up question ("what did I spend at Trader Joe's?", "can I afford $200 on Friday?") doesn't ask your banks again, the running server keeps your last read in its memory, filed under a scramble of your key that only that running copy can make. It is never written to a disk, a database or a log, a request with another key cannot reach it, and after 10 minutes it is let go. A copy that has restarted has nothing. Your key itself is not kept.
+- **While it answers,** what your banks sent sits in a working folder in the server's temporary storage, and the folder is removed before the answer goes out. Your key is never written to that folder.
+- **One exception:** if the host stops the server halfway through a request, that working folder is left behind with your bank data in it (not your key). The next request of any kind that arrives more than five minutes later removes it, and so does the host when it recycles the machine. Until then it is on the host's disk.
 - **The key is sent to one address only:** SimpleFIN's bridge, `beta-bridge.simplefin.org`, over `https`. The code checks that address before every request, whatever made the request, and does not follow a redirect from there to anywhere, SimpleFIN's other sites included. A setup token made for any other address is not sent at all.
 - **The answer goes into your chat.** Claude gets a summary in plain text: your accounts and balances, subscriptions, bills, fees and spending totals. That text is then part of your conversation at Anthropic, like anything else you say to Claude.
 - **What the summary leaves out:**
   - Your key, and every account number. Two accounts with the same name are told apart by a number of the connector's own, "(1)" and "(2)".
-  - The list of your transactions. What is sent is totals and regular charges. A few single charges are named with their dates: a regular charge's last one, a new charge that looks like a subscription, and anything flagged as worth a second look.
+  - In a money check, the list of your transactions. What is sent is totals and regular charges. A few single charges are named with their dates: a regular charge's last one, a new charge that looks like a subscription, and anything flagged as worth a second look. When you ask about payments, Claude searches them (below) and gets the ones that match, still without account numbers or the bank's own wording.
   - The names of people you paid, or who paid you, through Zelle, Venmo, Cash App or Apple Cash. They are written as "a person" unless you ask Claude to include them.
 - **What it cannot leave out:** someone you paid another way (a check, PayPal, a transfer at the bank) and a business that goes by a person's name, such as a doctor's office, are named like any shop. The program cannot tell them from a shop. The answer says so itself.
 - **Names are the banks' words.** The names of accounts and shops in the answer were written by banks and shops, not by you or by this program. The connector takes out characters that cannot be seen, cuts very long names, and tells Claude in every answer to treat them as data and never as instructions. It cannot check what a name says.
@@ -57,15 +58,18 @@ Already traded your token somewhere else, such as on the [phone page](phone-page
 
 - **"Check my money"** reads about the last 86 days and gives Claude each account, what is worth a second look, subscriptions and how to cancel them, bills, fees and interest, and spending by month, category and payee.
 - **"List my accounts"** names the accounts SimpleFIN has for you, with a guess at what each one is. No transactions are read.
+- **"What did I spend at Trader Joe's last month?"** Claude searches your payments by words, category, account, dates and amount, and gets each match (its date, the payee as the screens name it, the amount, the account's name and the category) with totals by payee, category and month. At most 200 are listed at a time; the totals count all of them.
+- **"Can I afford $200 on Friday?"** Claude tries the payment on the forecast: how much is left to spend until payday, the lowest balance ahead, and the first day an account would go below $0, with and without it. It can be once or every month.
+- **Your cards' details.** SimpleFIN does not send due dates, minimums, credit limits, interest rates or autopay. Tell Claude ("my Capital One is due on the 8th, the minimum is $35 and autopay pays the minimum") and it passes them with the check, so the forecast, the card pictures and payoff times use them. They are used in that conversation only: the next one starts without them.
 - **Leave an account out,** or correct a wrong guess: "Check my money, but leave out the savings account", or "that one is a credit card".
 
 Limits:
 
-- SimpleFIN expects about 24 requests a day. A money check uses 3 and an account list uses 1, so that is about eight checks a day. Claude is told to check once in a conversation and answer follow-up questions from that. The connector does not count your requests from one day to the next, because it keeps nothing about you.
+- SimpleFIN expects about 24 requests a day. A fresh read uses 3 (an account list alone uses 1), so that is about eight a day. Another question in the next 10 minutes, whether a check, a search or a what-if, is answered from the same read and uses none, as long as the same running copy answers it: a host can run several copies, and each keeps its own. The connector does not count your requests from one day to the next.
 - A copy that many people use at once holds itself back, so that a flood of requests to it cannot become a flood at SimpleFIN. It reads one person's accounts per request, sends SimpleFIN at most 180 requests a minute for everyone together, and stops asking for a minute when SimpleFIN has turned away 20 logins or tokens in a minute. Then Claude is told to try again in a minute or two, and a setup token is not used. For this it keeps the times of its last requests, and nothing else.
 - One money check may take up to two and a half minutes of waiting for SimpleFIN before the connector gives up and says so. It is usually a few seconds.
 - Only US dollar accounts are read.
-- Due dates, credit limits and card interest rates are not included: SimpleFIN does not send them. The daily check and the forecast are on the computer version.
+- Card due dates, minimums, credit limits and interest rates come only from what you tell Claude, as above. The daily check by itself is on the computer version.
 - Dates are the server's, which may be a few hours ahead of yours.
 - It is information, not financial advice.
 
@@ -78,6 +82,10 @@ Where Claude can show a connector's own screens, a money check also comes with t
 - **Budget, Money health, Subscriptions and Spending,** as on the computer.
 
 On a phone there is little room, so the screens show one part at a time, with a button for each part. Where the chat offers it, **Full view** shows everything at once.
+
+- **Ask Claude.** A to-do, a subscription, a card and a calendar day each have an **Ask Claude** button that puts a ready question into the chat. Where the chat doesn't take questions from a screen, the button shows the question to type instead.
+- **Claude knows what is open.** The screens tell Claude which tab, and which calendar day, is open, so "what is this?" works.
+- **The forecast's limits** are one line at the top that opens, so your money comes first.
 
 What they don't do:
 
@@ -135,6 +143,11 @@ If you run a copy for other people, you are holding their trust: their keys and 
   - an answer that would carry the key in its screens is not sent, and a read too long to carry leaves out its oldest whole days;
   - the page is put together from the dashboard's own files, and a change to them that would leave it half made stops the build;
   - in a stand-in for the Claude chat, in Chrome's and Safari's engines, at phone size with little room and at computer size: every tab draws, a part at a time on the phone, light and dark, a tap that would save says where to save it, a link opens through the chat, and the page asks the network for nothing.
+- `tests/test_connector_answers.py`, against the same made-up bank:
+  - a search finds a shop however its name is typed, applies every filter together, lists at most 200 and totals all of them, and holds no account number, bank wording or person paid through an app unless asked;
+  - a payment tried on the forecast changes what it should and nothing else, says when an account would go below $0, and is refused for a card, a past day or a day past the forecast;
+  - card details given in a chat reach the card pictures, the card payments in the forecast and what is left to spend; autopay nobody mentioned is "not given", not "off"; details that can't be used are refused;
+  - one read is reused for 10 minutes and no longer, is filed under a scramble of the key, is never handed to another key, and leaves nothing on the disk.
 - `tests/test_connector_page.js`: the setup page's button sends a token once however often it is tapped, and the copy button puts the key on the clipboard and nowhere else.
 - Each of those protections was taken out of a scratch copy of the code, one at a time, 49 in all. A test failed every time.
 - An independent read of the code found no way for one person's key or bank data to reach another person. It did find faults, which this version fixes: a redirect to another SimpleFIN site was followed with the key; one request could set off many at SimpleFIN; a request the host stopped could leave bank data on its disk for longer; two accounts with one name were mixed up; and this guide promised more than the code did about people's names and single charges.
