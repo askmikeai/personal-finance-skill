@@ -515,16 +515,7 @@ _PATH = re.compile(r"/simplefin/[A-Za-z0-9._~/-]{1,300}")
 _QUERY = re.compile(r"[A-Za-z0-9=&._~-]{0,300}")
 
 
-class _NoRedirects(urllib.request.HTTPRedirectHandler):
-    """SimpleFIN is asked at one address. An answer that says "ask somewhere else" is not followed, wherever it
-    points: following it would carry the login along."""
-
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        return None
-
-
-def _opener() -> urllib.request.OpenerDirector:
-    return urllib.request.build_opener(urllib.request.HTTPSHandler(context=ssl.create_default_context()), _NoRedirects())
+_opener = simplefin.opener      # no redirect is followed: the one rule for every door (simplefin.NoRedirects)
 
 
 def _one_site(address: str) -> str:

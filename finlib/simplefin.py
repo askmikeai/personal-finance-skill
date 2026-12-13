@@ -7,7 +7,7 @@ How it works
      the CSV imports use, skipping anything a CSV already brought in.
 
 Rules this client follows (from SimpleFIN's protocol and developer guide):
-  - HTTPS only, certificates verified, and only simplefin.org hosts.
+  - HTTPS only, certificates verified, only simplefin.org hosts, and no redirect is ever followed.
   - The access URL is a secret: it is never printed, logged or put in an error message.
   - At most a few requests a day (SimpleFIN expects 24 or fewer); each request covers 45 days at most, and a
     longer look back (a newly linked account's history, catching up after a long gap) is split into several.
@@ -75,12 +75,23 @@ def _checked(url: str) -> urllib.parse.SplitResult:
     return parts
 
 
-class _SameSiteRedirects(urllib.request.HTTPRedirectHandler):
-    """Follow redirects only to https simplefin.org hosts, so the login header never goes anywhere else."""
+class NoRedirects(urllib.request.HTTPRedirectHandler):
+    """SimpleFIN is asked at the address the key names. An answer that says "ask somewhere else" is not followed,
+    wherever it points: following it would carry the login along. The same rule on a computer, on the phone page
+    (its sender refuses redirects too) and in the Money Check connector, which uses this class."""
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
-        _checked(newurl)
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
+        return None
+
+
+def opener() -> urllib.request.OpenerDirector:
+    """What every request to SimpleFIN from Python goes through."""
+    return urllib.request.build_opener(urllib.request.HTTPSHandler(context=ssl.create_default_context()), NoRedirects())
+
+
+MOVED = ("SimpleFIN answered that it has moved to another address. This program asks only the address your key names "
+         "and does not follow it anywhere else, so nothing was read. Try again later; if it keeps happening, create a "
+         "new setup token at bridge.simplefin.org and connect again.")
 
 
 _browser_send = None   # Inside a web browser Python has no sockets: browser_http.install() puts its sender here.
@@ -90,12 +101,11 @@ def _open(req: urllib.request.Request, timeout: int = 90) -> bytes:
     if _browser_send is not None:
         return _browser_send(req, timeout)
     req.add_header("User-Agent", USER_AGENT)   # SimpleFIN's front door turns away Python's default one
-    opener = urllib.request.build_opener(urllib.request.HTTPSHandler(context=ssl.create_default_context()), _SameSiteRedirects())
     try:
-        with opener.open(req, timeout=timeout) as resp:
+        with opener().open(req, timeout=timeout) as resp:
             return resp.read(20_000_000)
     except urllib.error.HTTPError as e:
-        raise SimpleFinError(_http_message(e.code)) from None
+        raise SimpleFinError(MOVED if 300 <= e.code < 400 else _http_message(e.code)) from None
     except (urllib.error.URLError, TimeoutError, OSError):
         raise SimpleFinError("Couldn't reach SimpleFIN. Check your internet connection and try again.") from None
 
