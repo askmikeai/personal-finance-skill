@@ -75,13 +75,20 @@ def cmd_recurring(args) -> None:
     with closing(db.connect(paths(args.demo)["db"])) as conn:
         data = report.build(conn, demo=args.demo)
     names = {a["id"]: a["name"] for a in data["accounts"]}
-    live = [s for s in data["recurring"] if not s["stopped"] and not s["possible"] and s["status"] not in ("canceled", "ignore")]
-    print(f"{'Recurring charge':38} {'How often':14} {'Amount':>10} {'Per year':>11}  Charged to")
-    for s in live:
-        print(f"{s['name'][:38]:38} {s['cadence']:14} {money(s['typical_cents']):>10} {money(s['per_year_cents']):>11}  "
-              f"{', '.join(names.get(a, a) for a in s['accounts'])}")
-    month = sum(s["per_month_cents"] for s in live)
-    print(f"\n{len(live)} recurring charges: {money(month)} a month, {money(month * 12)} a year.")
+    by_key = {s["key"]: s for s in data["recurring"]}
+    found, count, month = data["regular"], 0, 0
+    # the dashboard's own lists and totals (finlib/regular.py), so the terminal and the Subscriptions tab agree
+    for part, title in (("subscriptions", "Subscriptions"), ("bills", "Bills"), ("other_regular", "Other regular payments")):
+        if not found[part]:
+            continue
+        total = found["totals"][part]
+        print(f"{title + ': ' + str(total['count']):38} {'How often':14} {'Amount':>10} {'Per year':>11}  Charged to")
+        for s in (by_key[key] for key in found[part]):
+            print(f"{s['name'][:38]:38} {s['cadence']:14} {money(s['typical_cents']):>10} {money(s['per_year_cents']):>11}  "
+                  f"{', '.join(names.get(a, a) for a in s['accounts'])}")
+        print(f"{'':38} {'':14} {money(total['per_month_cents']):>10} a month\n")
+        count, month = count + total["count"], month + total["per_month_cents"]
+    print(f"{count} regular charges: {money(month)} a month, {money(month * 12)} a year.")
 
 
 def cmd_connect(args) -> None:

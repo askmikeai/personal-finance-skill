@@ -17,7 +17,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from finlib import demo, look, look_page  # noqa: E402
+from finlib import demo, look, look_page, spending  # noqa: E402
 from finlib.categorize import classify  # noqa: E402
 from finlib.parsers import UnknownFormat, parse_file, parse_generic, read_rows  # noqa: E402
 
@@ -650,15 +650,15 @@ class PayeeNames(unittest.TestCase):
 
 class Helpers(unittest.TestCase):
     def test_full_months_need_the_first_and_the_last_days(self):
-        self.assertEqual(look._full_months([("2026-06-01", "2026-08-31")]), ["2026-06", "2026-07", "2026-08"])
-        self.assertEqual(look._full_months([("2026-06-10", "2026-08-20")]), ["2026-07"])
-        self.assertEqual(look._full_months([("2026-06-01", "2026-08-31"), ("2026-07-02", "2026-09-30")]), ["2026-07", "2026-08"])
-        self.assertEqual(look._full_months([("2026-06-01", "2026-06-30"), ("2026-08-01", "2026-08-31")]), [])
-        self.assertEqual(look._full_months([]), [])
+        self.assertEqual(spending.full_months([("2026-06-01", "2026-08-31")]), ["2026-06", "2026-07", "2026-08"])
+        self.assertEqual(spending.full_months([("2026-06-10", "2026-08-20")]), ["2026-07"])
+        self.assertEqual(spending.full_months([("2026-06-01", "2026-08-31"), ("2026-07-02", "2026-09-30")]), ["2026-07", "2026-08"])
+        self.assertEqual(spending.full_months([("2026-06-01", "2026-06-30"), ("2026-08-01", "2026-08-31")]), [])
+        self.assertEqual(spending.full_months([]), [])
 
     def test_an_account_quiet_at_either_end_still_covers_the_month(self):
         spans = [("2026-06-01", "2026-11-30"), ("2026-06-09", "2026-11-20"), ("2026-08-15", "2026-10-02")]
-        self.assertEqual(look._stretch(spans, "2026-06-01", "2026-11-30"),
+        self.assertEqual(spending.stretch(spans, "2026-06-01", "2026-11-30"),
                          [("2026-06-01", "2026-11-30"), ("2026-06-01", "2026-11-30"), ("2026-08-15", "2026-10-02")])
 
     def test_words(self):

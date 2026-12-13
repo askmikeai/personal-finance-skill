@@ -7,6 +7,7 @@ from datetime import date, timedelta
 from statistics import median, pstdev
 from urllib.parse import quote
 
+from . import regular
 from .categorize import BILL_CATEGORIES, CATEGORY_GROUPS, SUBSCRIPTION_CATEGORIES
 
 # label, shortest gap, longest gap, typical gap (days), charges per month
@@ -463,7 +464,7 @@ def detect(txns: list[dict]) -> list[dict]:
 def waste_flags(streams: list[dict], txns: list[dict], statuses: dict[str, dict]) -> dict:
     """Things worth a second look. Nothing here is cancelled automatically."""
     def active(s):
-        return not s["stopped"] and not s["possible"] and statuses.get(s["key"], {}).get("status") not in ("canceled", "ignore")
+        return regular.live(s["stopped"], s["possible"], statuses.get(s["key"], {}).get("status"))
 
     live = [s for s in streams if active(s)]
     fees = [t for t in txns if t["category"] == "Fees & Interest" and t["amount_cents"] < 0]

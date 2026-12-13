@@ -14,6 +14,8 @@ from collections import defaultdict
 from datetime import date, timedelta
 from pathlib import Path
 
+from . import regular
+
 LINKS = (
     ("wf-", "Open Wells Fargo", "https://connect.secure.wellsfargo.com/accounts/start"),
     ("capone-", "Open Capital One", "https://myaccounts.capitalone.com/"),
@@ -278,7 +280,7 @@ def build(h: dict, accounts: dict[str, dict], nick: dict[str, str], balances: di
     for stream in streams:
         for key in set(stream.get("legacy_keys", [])):
             legacy_counts[key] += 1
-    live = [s for s in streams if not s["stopped"] and not s["possible"] and s.get("status") not in ("canceled", "ignore")]
+    live = [s for s in streams if regular.is_live(s)]
     for s in live:
         if s.get("status") != "cancel":
             continue

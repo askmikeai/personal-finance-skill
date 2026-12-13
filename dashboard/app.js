@@ -48,8 +48,6 @@
   const accountName = id => (state.data.accounts.find(a => a.id === id) || { name: id }).name;
   const shortAccount = id => accountName(id).replace("Wells Fargo", "WF").replace("Everyday Checking", "checking")
     .replace("business checking", "business").replace(/ \(.*\)$/, "");
-  const isLive = s => !s.stopped && !s.possible && s.status !== "ignore";
-  const counts = s => !s.stopped && !s.possible && !["canceled", "ignore"].includes(s.status);
 
   async function load() {
     $("app").setAttribute("aria-busy", "true");
@@ -1402,12 +1400,15 @@
   }
 
   function renderSubs() {
-    const all = state.data.recurring, sum = list => list.reduce((t, s) => t + s.per_month_cents, 0);
-    const live = all.filter(s => !s.stopped && !s.possible && s.status !== "ignore");
-    const subs = live.filter(s => s.group !== "Bills"), bills = live.filter(s => s.group === "Bills" && s.status !== "canceled");
+    // Which charge is a subscription, a bill or neither, and what still counts, is worked out once for every screen
+    // and every answer (finlib/regular.py). This tab only lays those lists out.
+    const sum = list => list.reduce((t, s) => t + s.per_month_cents, 0);
+    const byKey = new Map(state.data.recurring.map(s => [s.key, s])), found = state.data.regular;
+    const part = name => found[name].map(key => byKey.get(key)).filter(Boolean);
+    const paying = part("subscriptions"), bills = part("bills"), other = part("other_regular"), finished = part("canceled");
     // a loan that is paid off is "cancelled" too, but it isn't a subscription you saved on: it stays out of the headline
-    const paying = subs.filter(s => s.status !== "canceled"), cancelled = subs.filter(s => s.status === "canceled");
-    const toCancel = subs.filter(s => s.status === "cancel"), undecided = subs.filter(s => s.status === "review"), keeping = subs.filter(s => s.status === "keep");
+    const cancelled = finished.filter(s => s.group !== "Bills");
+    const toCancel = paying.filter(s => s.status === "cancel"), undecided = paying.filter(s => s.status === "review"), keeping = paying.filter(s => s.status === "keep");
     $("subs-sub").textContent = `You pay ${whole(sum(paying))} a month for ${plural(paying.length, "subscription")}` +
       (bills.length ? `, plus ${whole(sum(bills))} a month in bills.` : ".") +
       (cancelled.length ? ` You've cancelled ${cancelled.length}, which saves ${whole(sum(cancelled))} a month.` : "") +
@@ -1441,10 +1442,12 @@
       group("Decide", "Keep or cancel?", undecided, biggest),
       group("Keeping", "", keeping, biggest),
       group("Bills", "Rent, utilities, phone and insurance. Here so you can see when each one comes out.", bills, biggest),
-      folded("canceled", "Cancelled or finished", "Done. They stay here until they stop showing up on a statement.", live.filter(s => s.status === "canceled")),
-      folded("once", "Seen once or twice", "Too little history to be sure they repeat. Yearly ones come back around the same date.", all.filter(s => s.possible && s.status !== "ignore" && s.status !== "canceled")),
-      folded("stopped", "Stopped charging", "These stopped on the accounts in this folder. If you still use one, it's billed somewhere else.", all.filter(s => s.stopped && s.status !== "ignore")),
-      folded("ignored", "Not recurring", "You said these aren't recurring charges. They're left out of the totals.", all.filter(s => s.status === "ignore")),
+      group("Other regular payments", "Regular, but not counted as subscriptions: a person you pay, a move at the bank, or an amount that changes. One may still be a subscription.", other, biggest),
+      folded("everyday", "Regular everyday spending", "Restaurants, groceries, gas and shops you go to on a schedule. Habits, not something you signed up for, so they are in no total here.", part("everyday")),
+      folded("canceled", "Cancelled or finished", "Done. They stay here until they stop showing up on a statement.", finished),
+      folded("once", "Seen once or twice", "Too little history to be sure they repeat. Yearly ones come back around the same date.", part("possible")),
+      folded("stopped", "Stopped charging", "These stopped on the accounts in this folder. If you still use one, it's billed somewhere else.", part("stopped")),
+      folded("ignored", "Not recurring", "You said these aren't recurring charges. They're left out of the totals.", part("ignored")),
     ].filter(Boolean));
   }
 

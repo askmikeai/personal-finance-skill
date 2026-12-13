@@ -14,6 +14,7 @@ from collections import defaultdict
 from datetime import date, timedelta
 from pathlib import Path
 
+from . import regular
 from .categorize import CATEGORY_GROUPS
 from .health import cash_app_tracked_from, net_cash_events, sent_to_cash_app
 
@@ -171,7 +172,7 @@ def monthly(txns: list[dict], streams: list[dict], cards: list[dict], accounts: 
                      "left_cents": limit - spent if limit is not None else None})
     rows.sort(key=lambda r: (-(r["limit_cents"] if r["limit_cents"] is not None else r["usual_cents"]), r["category"]))
 
-    live = [s for s in streams if not s["stopped"] and not s["possible"] and s.get("status") not in ("canceled", "ignore")]
+    live = [s for s in streams if regular.is_live(s)]
     bills = sum(s["per_month_cents"] for s in live if CATEGORY_GROUPS.get(s["category"]) == "Bills")
     payments = sum(max(c.get("autopay_cents") or 0, c.get("minimum_cents") or 0)
                    for c in cards if c.get("balance_cents", 0) > 0)

@@ -13,7 +13,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from statistics import median
 
-from . import config, recurring
+from . import config, recurring, regular
 
 LEVELS = ("ok", "warning", "serious", "critical")
 
@@ -382,7 +382,7 @@ def upcoming_bills(cards: list[dict], streams: list[dict], accounts: dict[str, d
             add(today, f"{c['name']} is past due", 0, c["account_id"], "due", "No payment scheduled")
 
     for s in streams:
-        if s["stopped"] or s["possible"] or s.get("status") in ("canceled", "ignore"):
+        if not regular.is_live(s):
             continue
         acct = s["accounts"][0]
         kind = "bill" if accounts.get(acct, {}).get("type") == "bank" else "charge"
@@ -759,8 +759,7 @@ def waste_signals(txns: list[dict], streams: list[dict], today: date, cash_app_f
             + (f"The plan moved across {len(accts)} cards, so it's one subscription, not several." if len(accts) > 1 else ""),
             [{"account_id": a, "total_cents": -sum(t['amount_cents'] for t in claude if t['account_id'] == a)} for a in accts])
 
-    ai = [s for s in streams if s["category"] in ("AI Tools", "Claude") and not s["stopped"] and not s["possible"]
-          and s.get("status") not in ("canceled", "ignore")]
+    ai = [s for s in streams if s["category"] in ("AI Tools", "Claude") and regular.is_live(s)]
     if len(ai) > 2:
         add("ai_overlap", "warning", "AI tools", sum(s["per_year_cents"] for s in ai),
             f"{len(ai)} recurring AI charges. Check which ones you still use every week.",

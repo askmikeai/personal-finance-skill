@@ -7,7 +7,7 @@ from pathlib import Path
 
 import json
 
-from . import actions, budget, cancel_guide, config, db, forecast, health, quadrants, recurring
+from . import actions, budget, cancel_guide, card_payments, config, db, forecast, health, quadrants, recurring, regular, spending
 from .categorize import BILL_CATEGORIES, CATEGORY_GROUPS
 
 STATUSES = ("review", "keep", "cancel", "canceled", "ignore")
@@ -80,18 +80,24 @@ def carry_saved(streams: list[dict], statuses: dict[str, dict]) -> None:
         statuses[s["key"]] = saved
 
 
-def build(conn, demo: bool = False, config_dir: Path | None = None, today: date | None = None, planned=()) -> dict:
+def build(conn, demo: bool = False, config_dir: Path | None = None, today: date | None = None, planned=(),
+          ruled: set[str] | frozenset = frozenset()) -> dict:
     """today: the day the money health is worked out for; the computer's date when not given. planned: payments
-    someone is only thinking about, which the forecast counts as bills (health.upcoming_bills); none on the dashboard."""
+    someone is only thinking about, which the forecast counts as bills (health.upcoming_bills); none on the dashboard.
+    ruled: payees a rules file of the person's own names (the look's --rules), which are never guessed at."""
     accounts = [dict(r) for r in conn.execute("SELECT id, name, institution, type FROM accounts ORDER BY rowid")]
     txns = [dict(r) for r in conn.execute(
         "SELECT id, account_id, date, description, merchant, merchant_key, amount_cents, category, kind "
         "FROM transactions ORDER BY date DESC, id DESC")]
     statuses = {r["stream_key"]: {"status": r["status"], "note": r["note"] or "", "updated_at": r["updated_at"]}
                 for r in conn.execute("SELECT stream_key, status, note, updated_at FROM recurring_status")}
+    kinds = {a["id"]: a["type"] for a in accounts}
+    # before anything is counted: a payment to a card is a move between the person's own accounts, not spending
+    paired = card_payments.pair(txns, kinds)
 
     streams = recurring.detect(txns)
     carry_saved(streams, statuses)
+    grouped = regular.group(streams, ruled)
     desc = {(t["merchant_key"], t["date"], -t["amount_cents"], t["account_id"]): t["description"].upper() for t in txns}
     for s in streams:
         texts = [desc.get((s["merchant_key"], c["date"], c["amount_cents"], c["account_id"]), "") for c in s["charges"][:6]]
@@ -217,6 +223,9 @@ def build(conn, demo: bool = False, config_dir: Path | None = None, today: date 
         "bill_categories": BILL_CATEGORIES,
         "transactions": txns,
         "recurring": streams,
+        "regular": regular.keys(grouped),       # which of them are subscriptions, bills and so on: finlib/regular.py
+        "spending": spending.summary(txns, kinds),
+        "card_payments": paired,
         "waste": waste,
         "bills": bills,
         "imports": imports,

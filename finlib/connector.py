@@ -1134,13 +1134,12 @@ def here_names(read: _Read) -> dict[str, str]:
 def _payments_data(conn, people: bool) -> dict:
     """The accounts and transactions of a read as the screens have them: the bank's own wording left out, and the
     rest made fit to pass on the same way (_private)."""
-    accounts = [dict(r) for r in conn.execute("SELECT id, name, institution, type FROM accounts ORDER BY rowid")]
-    txns = [dict(r) for r in conn.execute(
-        "SELECT id, account_id, date, merchant, merchant_key, amount_cents, category, kind "
-        "FROM transactions ORDER BY date DESC, id DESC")]
+    built = report.build(conn)              # the engine's reading: what the check and the screens count, a search finds
+    txns = [{key: t[key] for key in ("id", "account_id", "date", "merchant", "merchant_key", "amount_cents", "category", "kind")}
+            for t in built["transactions"]]
     for t in txns:
         t["description"] = ""
-    return _private({"accounts": accounts, "transactions": txns}, people)
+    return _private({"accounts": built["accounts"], "transactions": txns}, people)
 
 
 def payments(access: str, *, words: str = "", category: str = "", account: str = "", start: date | None = None,

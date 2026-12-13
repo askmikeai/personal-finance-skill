@@ -25,7 +25,8 @@ from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
 
-from . import db, importer, parsers, report
+from . import db, importer, parsers, regular, report
+from .regular import LIKELY_MOST, SMALLEST_RISE   # noqa: F401  (finlib/look_page.py takes LIKELY_MOST from here)
 from .categorize import CARD_PAYMENT_OUT, CATEGORY_GROUPS, load_user_rules, slug
 from .parsers import RawTxn, UnknownFormat, is_card_repayment
 
@@ -61,20 +62,9 @@ INVEST_WORDS = re.compile(r"\b(YOU BOUGHT|YOU SOLD|BOUGHT|SOLD|DIVIDEND|REINVEST
 MONTH_WORDS = re.compile(r"\b(jan(uary)?|feb(ruary)?|mar(ch)?|apr(il)?|may|june?|july?|aug(ust)?|sep(t(ember)?)?|oct(ober)?|"
                          r"nov(ember)?|dec(ember)?)\b")
 KIND_WORDS = {"bank": "bank account", "credit": "credit card", "brokerage": "investment account"}
-# Shopping that happens to land on a schedule is a habit, not something you signed up for.
-HABITS = {"Dining", "Groceries", "Gas & Auto", "Rideshare & Transit"}
-SMALLEST_RISE = 0.03    # a price that moved less than this (tax, a charge in another currency) is not called out
-# A payee this program does not know that takes the same amount on a schedule is most often a subscription.
-# These are not: a person, a move at the bank, or a payment big enough to be rent, a loan or insurance.
-LIKELY_MOST = 10000     # cents for one charge
-PERSON = re.compile(r"(zelle|venmo|cash app|cashapp|apple cash)\b", re.I)
-BANK_MOVE = re.compile(r"(paypal|withdrawal|transfer|check|atm|wire|deposit|payment|bill ?pay)\b", re.I)
 # Statements and exports this program cannot read. In a folder they are named, not skipped in silence.
 STATEMENT_FILES = {".pdf", ".xlsx", ".xls", ".numbers", ".ofx", ".qfx", ".qbo", ".qif", ".png", ".jpg", ".jpeg", ".heic"}
-FEW_VISITS = 5          # fewer charges than this, of changing amounts, at a shop it has no category for: shopping
 CALENDAR_ONLY = "so it shows on the calendar"    # a bill note written for the dashboard, with nothing to act on here
-PAYMENT_DAYS = 5        # a payment leaves the bank and reaches the card within this many days
-PAYMENT_WORDS = re.compile(r"\b(PAYMENT|PYMT|PMT|PAY|AUTOPAY|E-?PAY|BILL ?PAY|CARD|VISA|MASTERCARD)\b", re.I)
 
 
 @dataclass
@@ -376,55 +366,6 @@ def settle_signs(accounts: list[Account], spending_positive: set[str], spending_
 
 # ---------------------------------------------------------------- the look itself
 
-def _months_between(start: str, end: str) -> list[str]:
-    y, m = int(start[:4]), int(start[5:7])
-    out = []
-    while f"{y:04d}-{m:02d}" <= end[:7]:
-        out.append(f"{y:04d}-{m:02d}")
-        y, m = (y + 1, 1) if m == 12 else (y, m + 1)
-    return out
-
-
-def _full_months(spans: list[tuple[str, str]]) -> list[str]:
-    """Months that every span covers from about the first day to about the last."""
-    if not spans:
-        return []
-    start, end = max(s[0] for s in spans), min(s[1] for s in spans)
-    if start > end:
-        return []
-    full = []
-    for month in _months_between(start, end):
-        y, m = int(month[:4]), int(month[5:7])
-        last = calendar.monthrange(y, m)[1]
-        if start <= f"{month}-04" and end >= f"{month}-{last - 3:02d}":
-            full.append(month)
-    return full
-
-
-def _stretch(spans: list[tuple[str, str]], first: str, last: str, days: int = 14) -> list[tuple[str, str]]:
-    """An export covers more days than it has transactions on. When an account's first or last transaction is
-    within two weeks of the earliest or latest date in all the files, take its file to reach that date too."""
-    def near(a: str, b: str) -> bool:
-        return abs((date.fromisoformat(a) - date.fromisoformat(b)).days) <= days
-    return [(first if near(start, first) else start, last if near(end, last) else end) for start, end in spans]
-
-
-def _fixed(s: dict) -> bool:
-    """The same amount each time, give or take what tax or another currency moves it, allowing for one change of price."""
-    levels, lowest = 0, 0
-    for amount in sorted({c["amount_cents"] for c in s["charges"]}):
-        if not levels or amount - lowest > max(5, SMALLEST_RISE * lowest):
-            levels, lowest = levels + 1, amount
-    return not s["variable"] and levels <= 2
-
-
-def _likely_subscription(s: dict) -> bool:
-    """Not a payee this program knows, but it takes the same modest amount on a schedule and is not a person or the bank."""
-    return (s["group"] not in ("Bills", "Subscriptions") and s["category"] not in ("Taxes & Government", "Cash & ATM")
-            and s["fixed"] and s["typical_cents"] <= LIKELY_MOST
-            and not PERSON.match(s["name"]) and not BANK_MOVE.match(s["name"]))
-
-
 def summarize(data: dict, accounts: list[Account], sources: list[Source], notes: list[str], today: date,
               matched: list[dict] = (), ruled: set[str] = frozenset(), *, synced: bool = False) -> dict:
     """Everything the text and the page show, worked out once. ruled: payees the person's own rules file names.
@@ -440,53 +381,22 @@ def summarize(data: dict, accounts: list[Account], sources: list[Source], notes:
         if days:
             spans[a.id] = (days[0], days[-1])
 
-    streams = [s for s in data["recurring"] if s["category"] not in HABITS]
-    for s in streams:
-        s["fixed"] = _fixed(s)
-        # What the person said a payee is stands: the guess is only for payees nobody has named.
-        s["unnamed"] = _likely_subscription(s) and s["merchant_key"] not in ruled
+    # Which charges are subscriptions, bills and the rest is the engine's rule (finlib/regular.py), and so are the
+    # spending figures (finlib/spending.py): report.build has already worked both out.
+    every = {s["key"]: s for s in data["recurring"]}
+    parts = {part: [every[key] for key in data["regular"][part]] for part in regular.PARTS}
+    for s in data["recurring"]:
         # the last day the files can show a charge from this payee
         s["data_end"] = max((spans[a][1] for a in s["accounts"] if a in spans), default=data["range"]["to"])
         if s["cancel"].get("known") and CALENDAR_ONLY in s["cancel"].get("how", ""):
             s["cancel"] = {**s["cancel"], "known": False}
-    # A few visits for changing amounts to a shop this program has no category for is shopping, not something signed up for.
-    streams = [s for s in streams if s["group"] in ("Bills", "Subscriptions") or s["fixed"] or s["count"] >= FEW_VISITS
-               or s["merchant_key"] in ruled or PERSON.match(s["name"])]
-    live = [s for s in streams if not s["stopped"] and not s["possible"]]
-    by_cost = lambda s: -s["per_year_cents"]    # noqa: E731
-    subscriptions = (sorted((s for s in live if s["group"] == "Subscriptions"), key=by_cost)
-                     + sorted((s for s in live if s["unnamed"]), key=by_cost))
-    bills = sorted((s for s in live if s["group"] == "Bills"), key=by_cost)
-    other_regular = sorted((s for s in live if s["group"] not in ("Bills", "Subscriptions") and not s["unnamed"]), key=by_cost)
-    possible = sorted((s for s in streams if s["possible"]), key=lambda s: -s["typical_cents"])
-    busy = [spans[a] for a in spans if sum(1 for t in txns if t["account_id"] == a and t["kind"] == "spend") >= 10]
-    full = _full_months(_stretch(busy or list(spans.values()), data["range"]["from"], data["range"]["to"]))
-    window = set(full)
-
-    spend = [t for t in txns if t["kind"] == "spend"]
-    by_month: dict[str, int] = defaultdict(int)
-    for t in spend:
-        by_month[t["date"][:7]] += -t["amount_cents"]
-    all_months = _months_between(data["range"]["from"], data["range"]["to"]) if txns else []
-    months = [{"month": m, "cents": by_month.get(m, 0), "full": m in window} for m in all_months][-12:]
-
-    in_window = [t for t in spend if t["date"][:7] in window] if window else spend
-    by_category: dict[str, int] = defaultdict(int)
-    by_merchant: dict[str, dict] = {}
-    for t in in_window:
-        by_category[t["category"]] += -t["amount_cents"]
-        m = by_merchant.setdefault(t["merchant_key"], {"name": t["merchant"], "cents": 0, "count": 0})
-        m["cents"] += -t["amount_cents"]
-        m["count"] += 1
-    categories = sorted(({"name": c, "group": CATEGORY_GROUPS.get(c, "Everyday"), "cents": v}
-                         for c, v in by_category.items() if v > 0), key=lambda c: -c["cents"])
-    merchants = sorted((m for m in by_merchant.values() if m["cents"] > 0), key=lambda m: -m["cents"])[:10]
+    subscriptions, bills, other_regular = parts["subscriptions"], parts["bills"], parts["other_regular"]
+    possible, stopped = parts["possible"], parts["stopped"]
+    live = subscriptions + bills + other_regular
+    streams = live + possible + stopped + parts["canceled"]
+    spent = data["spending"]
 
     has_bank = any(a.kind == "bank" for a in accounts)
-    income_month: dict[str, int] = defaultdict(int)
-    for t in txns:
-        if t["kind"] == "income" and kinds.get(t["account_id"]) == "bank":
-            income_month[t["date"][:7]] += t["amount_cents"]
     paid_out = sum(-t["amount_cents"] for t in txns if t["category"] == "Card Payment" and t["amount_cents"] < 0
                    and kinds.get(t["account_id"]) == "bank")
     paid_in = sum(t["amount_cents"] for t in txns if t["category"] == "Card Payment" and t["amount_cents"] > 0
@@ -621,63 +531,18 @@ def summarize(data: dict, accounts: list[Account], sources: list[Source], notes:
         "bills": bills,
         "other_regular": other_regular,
         "possible": possible,
-        "stopped": sorted((s for s in streams if s["stopped"]), key=lambda s: s["last_date"], reverse=True),
+        "stopped": stopped,
         "flags": flags,
         "fees": waste["fees"],
         "fees_total_cents": waste["fees_total_cents"],
-        "months": months,
-        "full_months": full,
-        "average_cents": round(sum(by_month.get(m, 0) for m in full) / len(full)) if full else None,
-        "categories": categories,
-        "merchants": merchants,
-        "income_average_cents": (round(sum(income_month.get(m, 0) for m in full) / len(full)) if full and has_bank else None),
+        "months": spent["months"],
+        "full_months": spent["full_months"],
+        "average_cents": spent["average_cents"],
+        "categories": spent["categories"],
+        "merchants": spent["merchants"],
+        "income_average_cents": spent["income_average_cents"],
         "warnings": warnings,
     }
-
-
-def pair_card_payments(conn, kinds: dict[str, str]) -> list[dict]:
-    """A payment to a card from a bank this program has no name for looks like spending in the bank account's file.
-    When the card's own file shows the same amount arriving within a few days, it is that card's payment.
-    Marks those rows as card payments and returns what it matched, for the account's notes."""
-    rows = [dict(zip(("id", "account_id", "date", "amount_cents", "description", "merchant", "merchant_key", "category", "kind"), r))
-            for r in conn.execute("SELECT id, account_id, date, amount_cents, description, merchant, merchant_key, category, kind "
-                                  "FROM transactions ORDER BY date, id")]
-    bank_out = [r for r in rows if kinds.get(r["account_id"]) == "bank" and r["amount_cents"] < 0]
-    known = [r for r in bank_out if r["category"] == "Card Payment"]
-    unknown = [r for r in bank_out if r["kind"] == "spend" and r["category"] == "Other" and not PERSON.match(r["merchant"])]
-    received = [r for r in rows if kinds.get(r["account_id"]) == "credit" and r["amount_cents"] > 0 and r["category"] == "Card Payment"]
-    used: set[int] = set()
-
-    def partner(pool: list[dict], payment: dict) -> dict | None:
-        day = date.fromisoformat(payment["date"])
-        near = [(abs((date.fromisoformat(r["date"]) - day).days), r["id"], r) for r in pool
-                if r["id"] not in used and r["amount_cents"] == -payment["amount_cents"]]
-        near = [n for n in near if n[0] <= PAYMENT_DAYS]
-        if not near:
-            return None
-        used.add(min(near)[1])
-        return min(near)[2]
-
-    unpaired = [r for r in received if not partner(known, r)]    # a payment the program knew by name takes its own partner first
-    pairs: dict[str, list[tuple[dict, str]]] = defaultdict(list)
-    for payment in unpaired:
-        row = partner(unknown, payment)
-        if row:
-            pairs[row["merchant_key"]].append((row, payment["account_id"]))
-    found = []
-    for key, hits in pairs.items():
-        if len(hits) == 1 and not PAYMENT_WORDS.search(hits[0][0]["description"]):
-            continue    # one match by amount alone could be chance
-        chosen = {row["id"]: row for row, _ in hits}
-        if len(hits) >= 2:
-            # the same payee paid this card twice: its other payments are card payments too, in months the card's file does not cover
-            chosen.update({r["id"]: r for r in unknown if r["merchant_key"] == key})
-        conn.executemany("UPDATE transactions SET merchant = 'Card payment', merchant_key = 'card-payment', "
-                         "category = 'Card Payment', kind = 'transfer' WHERE id = ?", [(i,) for i in chosen])
-        found.append({"name": hits[0][0]["merchant"], "account": hits[0][0]["account_id"], "card": hits[0][1],
-                      "count": len(chosen), "cents": -sum(r["amount_cents"] for r in chosen.values())})
-    conn.commit()
-    return found
 
 
 def times(n: int) -> str:
@@ -811,8 +676,8 @@ def run(inputs: list[str], *, card: list[str] = (), bank: list[str] = (), invest
         with closing(db.connect(work / "look.db")) as conn:
             results = importer.import_inbox(conn, inbox, work / "accounts.json", work / "rules.json")
             ruled, unused = rules_at_work(conn, own_rules, work / "rules.json")
-            matched = pair_card_payments(conn, {a.id: a.kind for a in accounts})
-            data = report.build(conn)
+            data = report.build(conn, ruled=ruled)
+            matched = data["card_payments"]
         notes += rule_notes + unused
         copied_from = {a.id: list(a.files) for a in accounts}
         failed = set()
@@ -836,8 +701,7 @@ def from_synced(database: str | Path, accounts: list[dict], *, today: date | Non
                 work_dir: str | Path | None = None) -> dict:
     """The same summary for accounts filled by bank sync. Raises ValueError when there is nothing to look at.
 
-    database: the database the sync fills. It is only read: the look works on a copy, because it marks card
-    payments it finds as it goes. accounts: [{"id", "name", "type", "institution"}], the ones being read."""
+    database: the database the sync fills. It is only read: the look works on a copy. accounts: [{"id", "name", "type", "institution"}], the ones being read."""
     if work_dir:
         Path(work_dir).mkdir(parents=True, exist_ok=True)
     work = Path(tempfile.mkdtemp(prefix="money-look-", dir=work_dir))
@@ -848,8 +712,8 @@ def from_synced(database: str | Path, accounts: list[dict], *, today: date | Non
             listed = [Account(id=a["id"], name=a["name"], kind=a["type"], institution=a.get("institution", ""),
                               files=[Source(path=Path(a["id"]), name=a["name"], kind=a["type"], sure=True, why="you said so")])
                       for a in accounts if a["id"] in stored]
-            matched = pair_card_payments(conn, {a.id: a.kind for a in listed})
             data = report.build(conn)
+            matched = data["card_payments"]
     finally:
         shutil.rmtree(work, ignore_errors=True)
     if not data["transactions"]:

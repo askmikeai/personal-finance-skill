@@ -231,6 +231,12 @@ async function onAPhone(browser, engine) {
   await page.waitForTimeout(200);
   assert.equal(await page.evaluate(() => window.messages.length), 2, "once turned away, it is not asked again");
 
+  // the Subscriptions tab and Claude's text count the same subscriptions: both quote the engine (finlib/regular.py)
+  const heading = ANSWERS.full.content[0].text.match(/^== SUBSCRIPTIONS: (\d+), /m);
+  assert.ok(heading, "the text answer counts the subscriptions");
+  const tabSays = await view.locator("#subs-sub").textContent();
+  assert.ok(tabSays.includes(` for ${heading[1]} subscription`), `the tab counts ${heading[1]} subscriptions as the text does, not "${tabSays}"`);
+
   // Claude turns dark
   await page.evaluate(() => window.change({ theme: "dark" }));
   await view.locator('html[data-theme="dark"]').waitFor();
