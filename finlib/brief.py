@@ -71,7 +71,29 @@ def new_transactions(conn, seen_id: int | None, today: date) -> list[dict]:
         "ORDER BY date DESC, id DESC", (arg,))]
 
 
-def render(data: dict, sync: dict, new: list[dict], seen_at: str | None, today: date, now: datetime) -> str:
+def is_alarm(t: dict) -> bool:
+    """A late fee, overdraft fee or returned payment. A row can carry the answer already worked out (alarm), for a
+    reader that is not sent the bank's own wording (finlib/connector_daily.py)."""
+    if "alarm" in t:
+        return bool(t["alarm"])
+    return t["category"] == "Fees & Interest" and bool(ALARM.search(t["description"] or ""))
+
+
+def stale(data: dict, now: datetime) -> bool:
+    """True when the oldest bank balance is older than STALE_HOURS."""
+    bal = (data.get("health") or {}).get("balances") or {}
+    stamp = bal.get("as_of_time") or bal.get("as_of")
+    if not stamp:
+        return False
+    observed = datetime.fromisoformat(stamp)
+    current = now.astimezone(observed.tzinfo) if observed.tzinfo else now.replace(tzinfo=None)
+    return (current - observed).total_seconds() / 3600 > STALE_HOURS
+
+
+def render(data: dict, sync: dict, new: list[dict], seen_at: str | None, today: date, now: datetime,
+           link=None) -> str:
+    """link: what to do with each to-do's button, {label, url} -> the same, another, or None to leave it out.
+    By default every button is listed as the dashboard has it."""
     h = data["health"]
     accounts = {a["id"]: a for a in data["accounts"]}
     nick = h.get("nicknames") or {}
@@ -102,9 +124,7 @@ def render(data: dict, sync: dict, new: list[dict], seen_at: str | None, today: 
     if stamp:
         src = "your banks, through SimpleFIN" if bal.get("source") == "SimpleFIN" else "numbers typed in by hand"
         out.append(f"Oldest bank balance is from {when(stamp)} ({src}); individual accounts may have different dates.")
-        observed = datetime.fromisoformat(stamp)
-        current = now.astimezone(observed.tzinfo) if observed.tzinfo else now.replace(tzinfo=None)
-        if (current - observed).total_seconds() / 3600 > STALE_HOURS:
+        if stale(data, now):
             out.append("WARNING: that is older than a day and a half. Say so before anything else: balances may have moved.")
     warnings = list((h.get("data_quality") or {}).get("warnings", []))
     warnings += balance_warnings(bal, h.get("tracked_accounts", data["accounts"]), now)
@@ -217,8 +237,10 @@ def render(data: dict, sync: dict, new: list[dict], seen_at: str | None, today: 
         out.append(f"   Why: {a['why']}")
         if a.get("detail"):
             out.append(f"   More: {a['detail']}")
-        for link in ([a["link"]] if a.get("link") else []) + (a.get("links") or []):
-            out.append(f"   Button: {link['label']} -> {link['url']}")
+        for button in ([a["link"]] if a.get("link") else []) + (a.get("links") or []):
+            button = link(button) if link else button
+            if button:
+                out.append(f"   Button: {button['label']} -> {button['url']}")
     for key, title in GROUPS:
         items = [a for a in acts if a["group"] == key]
         if items:
@@ -245,8 +267,9 @@ def render(data: dict, sync: dict, new: list[dict], seen_at: str | None, today: 
                 out.append(f"  {day(e['date'], today):<12} {money(e['amount_cents'], True):>11}  {item_name(e)} on {label(e['account_id'])}{state}")
 
     # ---- what changed
-    out += ["", "== NEW SINCE THE LAST CHECK ==" + (f" ({when(seen_at)})" if seen_at else " (first check: the last three days)")]
-    alarm = lambda t: t["category"] == "Fees & Interest" and bool(ALARM.search(t["description"] or ""))  # noqa: E731
+    seen = (f"{on_day(seen_at, today)}: what is dated after it" if len(seen_at) == 10 else when(seen_at)) if seen_at else ""
+    out += ["", "== NEW SINCE THE LAST CHECK ==" + (f" ({seen})" if seen_at else " (first check: the last three days)")]
+    alarm = is_alarm
     bad = [t for t in new if alarm(t)]
     out.append("Late fees, overdraft fees or returned payments among them: " +
                ("; ".join(f"{t['merchant'] or t['description'][:40]} {money(t['amount_cents'], True)} on {label(t['account_id'])}" for t in bad) if bad else "none") + ".")
@@ -260,3 +283,47 @@ def render(data: dict, sync: dict, new: list[dict], seen_at: str | None, today: 
     if len(new) > NEW_LIMIT:
         out.append(f"  ...and {len(new) - NEW_LIMIT} more.")
     return "\n".join(out) + "\n"
+
+
+def verdict(data: dict, sync: dict, new: list[dict], today: date, now: datetime) -> list[str]:
+    """The answer to "do I need to do anything today?", by the money-check skill's own rules: something needs the
+    person today when a to-do is dated today or tomorrow, a bank account would be SHORT within three days, a card is
+    past due, a late fee, overdraft fee or returned payment is among what is new, or the bank data is old or a bank
+    wants them to sign in again. Otherwise nothing does, and the next deadline is said."""
+    h = data.get("health") or {}
+    soon = (today + timedelta(days=1)).isoformat()
+    three = (today + timedelta(days=3)).isoformat()
+    accounts = {a["id"]: a for a in data.get("accounts") or []}
+    nick = h.get("nicknames") or {}
+    name = lambda ident: nick.get(ident) or accounts.get(ident, {}).get("name", ident)  # noqa: E731
+    reasons: list[str] = []
+    for a in h.get("actions") or []:
+        if a.get("due") and a["due"] <= soon:
+            reasons.append(f"To do, by {day(a['due'], today)}" + (" (passed)" if a["due"] < today.isoformat() else "") + f": {a['title']}")
+    for a in (h.get("bank") or {}).get("accounts") or []:
+        low = a.get("low")
+        if low and low["date"] <= three:
+            reasons.append(f"SHORT: {name(a['id'])} would be at {money(low['balance_after_cents'])} {on_day(low['date'], today)}, "
+                           f"after {item_name(low)}")
+    for c in h.get("cards") or []:
+        if any(f.get("text") == "Past due" for f in c.get("flags", [])):
+            reasons.append(f"Card past due: {c['name']}")
+    for t in new:
+        if is_alarm(t):
+            reasons.append(f"Fee or returned payment: {t.get('merchant') or 'a charge'} {money(t['amount_cents'], True)} "
+                           f"on {name(t['account_id'])}, {on_day(t['date'], today)}")
+    if stale(data, now):
+        reasons.append("The bank data is more than a day and a half old: every balance may have moved")
+    for m in sync.get("messages") or []:
+        if not (isinstance(m, dict) and m.get("source") == "app"):
+            reasons.append(f"A bank connection needs you: {m.get('msg') if isinstance(m, dict) else m}")
+    out = ["== VERDICT (the money check's rules; lead the answer with it) =="]
+    if reasons:
+        out.append(f"{len(reasons)} thing{'' if len(reasons) == 1 else 's'} today:")
+        return out + [f"- {r.rstrip('.')}." for r in reasons]
+    out.append("Nothing needs you today.")
+    acts = h.get("actions") or []
+    dated = sorted((a for a in acts if a.get("due") and a["group"] == "now"), key=lambda a: a["due"]) or \
+        sorted((a for a in acts if a.get("due")), key=lambda a: a["due"])
+    out += [f"Next: {a['title']}, by {day(a['due'], today)}." for a in dated[:2]] or ["Next: no to-do has a date."]
+    return out

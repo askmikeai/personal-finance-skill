@@ -176,7 +176,7 @@ class Handshake(Case):
         self.assertEqual((status, out), (202, None))
         status, _head, out = self.rpc({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}, key="")
         tools = {tool["name"]: tool for tool in out["result"]["tools"]}
-        self.assertEqual(sorted(tools), ["check_my_money", "find_payments", "forget_me", "list_my_accounts",
+        self.assertEqual(sorted(tools), ["check_my_money", "daily_check", "find_payments", "forget_me", "list_my_accounts",
                                          "save_from_screens", "save_my_settings", "try_a_payment"])
         for name, tool in tools.items():
             self.assertEqual(tool["inputSchema"]["type"], "object")
@@ -1173,7 +1173,7 @@ class Hosted(Case):
         status, head, out = self.ask("POST", "/mcp", json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}).encode(),
                                      **{"content-type": "application/json"})
         self.assertEqual((status, head["Content-Type"], head["Content-Length"]), ("200 OK", "application/json", str(len(out))))
-        self.assertEqual(len(json.loads(out)["result"]["tools"]), 7)
+        self.assertEqual(len(json.loads(out)["result"]["tools"]), 8)
         status, head, out = self.ask("POST", "/mcp", json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}).encode())
         self.assertEqual((status, out), ("202 Accepted", b""))
         status, head, out = self.ask("GET", "/")
@@ -1311,7 +1311,7 @@ class Build(unittest.TestCase):
                               capture_output=True, timeout=180)
         self.assertEqual(done.returncode, 0, done.stderr.decode("utf-8", "replace"))
         said = json.loads(done.stdout)
-        self.assertEqual((said["status"], said["tools"], said["runs"], said["version"]), ("200 OK", 7, True, True))
+        self.assertEqual((said["status"], said["tools"], said["runs"], said["version"]), ("200 OK", 8, True, True))
         self.assertEqual(Path(said["from"]).resolve(), (out / "finlib" / "connector.py").resolve(), "it runs the copy in the folder")
         self.assertFalse(said["wrong"], said["check"])
         self.assertIn("It covers 8 accounts:", said["check"], "the whole check ran with only the files the build carried")

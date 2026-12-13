@@ -68,7 +68,7 @@ class Tools(Case):
     def test_the_tools_and_who_may_call_them(self):
         status, _head, out = self.rpc({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
         tools = {t["name"]: t for t in out["result"]["tools"]}
-        self.assertEqual(sorted(tools), ["check_my_money", "find_payments", "forget_me", "list_my_accounts",
+        self.assertEqual(sorted(tools), ["check_my_money", "daily_check", "find_payments", "forget_me", "list_my_accounts",
                                          "save_from_screens", "save_my_settings", "try_a_payment"])
         self.assertEqual(tools["save_from_screens"]["_meta"]["ui"]["visibility"], ["app"], "the screens' own, not Claude's")
         self.assertTrue(tools["forget_me"]["annotations"]["destructiveHint"])
