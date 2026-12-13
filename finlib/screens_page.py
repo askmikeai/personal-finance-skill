@@ -4,8 +4,9 @@ Claude can show a page from a connector inside the chat (MCP Apps). It asks the 
 (resources/read), puts it in a sandboxed frame under the answer, and hands the answer to the page. This builds that
 page from the dashboard's own files, as they are: index.html, style.css, charts.js and app.js, with chat.js in
 front of them. chat.js stands in for the dashboard's server: it answers the dashboard's request for its data with
-the data that came with the answer (connector._pack), and answers every save with a note that choices are saved on
-the computer. The page asks no address of its own, so it needs nothing allowed in Claude's content rules.
+the data that came with the answer (connector._pack), and sends every save through the chat to the connector's
+save_from_screens tool, which keeps it locked with the person's key where saving is set up, and says so where it
+is not. The page asks no address of its own, so it needs nothing allowed in Claude's content rules.
 
 What is changed for the chat, here and in chat.css, which goes at the end of the page's CSS:
 - Claude's light or dark theme wins over the device's (the dashboard follows the device's alone), and Claude's
@@ -23,8 +24,8 @@ from pathlib import Path
 DASHBOARD = Path(__file__).resolve().parents[1] / "dashboard"
 TITLE = "Money Check"
 FOOTER = ("Read from your banks through SimpleFIN by Money Check in the last 10 minutes, held only in its memory for "
-          "that long and never written anywhere: these screens come with this answer. To save choices, continue on "
-          "the dashboard on your computer.")
+          "that long and never written anywhere: these screens come with this answer. A choice you tap here is saved "
+          "by Money Check, locked with your key, where the copy you use has saving set up.")
 # The dashboard's dark colors, which it uses when the device is dark: in the chat they are used when Claude is dark.
 _DARK = re.compile(r'@media \(prefers-color-scheme: dark\) \{\s*:root:where\(:not\(\[data-theme="light"\]\)\) '
                    r'\.viz-root \{(?P<colors>[^{}]*)\}\s*\}')

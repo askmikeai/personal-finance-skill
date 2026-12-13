@@ -33,6 +33,7 @@ class Page(unittest.TestCase):
         self.assertIn(f"<title>{screens_page.TITLE}</title>", page)
         self.assertIn(f"<h1>{screens_page.TITLE}</h1>", page)
         self.assertIn(screens_page.FOOTER, page)
+        self.assertNotIn("on your computer", screens_page.FOOTER, "a tap on these screens is saved by Money Check itself")
         self.assertIn(':root[data-theme="dark"] .viz-root {', page, "the chat's dark theme gets the dashboard's dark colors")
         # chat.js stands in for the dashboard's server, so it runs before app.js asks that server for anything
         order = [page.index(f"\n{(screens_page.DASHBOARD / name).read_text(encoding='utf-8')}\n")

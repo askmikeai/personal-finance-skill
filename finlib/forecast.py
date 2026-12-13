@@ -282,9 +282,11 @@ def _summary(days: list[dict], events: list[dict], today: date) -> dict:
             lows.append({"from": a, "until": b if b < "9999" else None, "date": low["date"],
                          "expected_cents": low["expected_cents"], "low_cents": low["low_cents"]})
     overall = min(days, key=lambda d: d["expected_cents"])
+    heavy = min(days, key=lambda d: d["low_cents"])     # the cautious line has its own lowest day
     first = lambda key: next((d["date"] for d in days if d[key] < 0), None)  # noqa: E731
     return {"next_payday": paydays[0] if paydays else None, "lows": lows,
             "lowest": {"date": overall["date"], "expected_cents": overall["expected_cents"], "low_cents": overall["low_cents"]},
+            "heavy_lowest": {"date": heavy["date"], "low_cents": heavy["low_cents"]},
             "below_zero": first("expected_cents"), "low_below_zero": first("low_cents"),
             "end": {"date": days[-1]["date"], "expected_cents": days[-1]["expected_cents"], "low_cents": days[-1]["low_cents"]}}
 

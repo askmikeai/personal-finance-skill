@@ -113,6 +113,25 @@ class Saving(Memory):
         text, wrong = self.call("try_a_payment", {"amount": 25, "account": "Wells Fargo Checking"})
         self.assertFalse(wrong, text)
 
+    def test_the_account_list_says_what_a_check_will_do(self):
+        before, wrong = self.call("list_my_accounts")
+        self.assertFalse(wrong, before)
+        self.assertNotIn("as you saved", before)
+        said, wrong = self.call("save_my_settings", {
+            "leave_out": ["PNC Card"], "nicknames": {"Wells Fargo Checking": "Everyday checking"},
+            "kinds": {"Fidelity Brokerage": "bank"}})
+        self.assertFalse(wrong, said)
+        text, wrong = self.call("list_my_accounts")
+        self.assertFalse(wrong, text)
+        line = {row.split(":")[0][2:]: row for row in text.splitlines() if row.startswith("- ")}
+        self.assertIn("LEFT OUT of money checks, as you saved", line["PNC Card"])
+        self.assertIn("bank account (as you saved)", line["Fidelity Brokerage"])
+        self.assertIn("the bank's is Wells Fargo Checking", line["Everyday checking"])
+        self.assertNotIn("- Wells Fargo Checking:", text)
+        self.assertIn("(a guess from its names)", line["Capital One Card (1)"], "nothing was said about this one")
+        other, _wrong = self.call("list_my_accounts", key=OTHER_KEY)
+        self.assertNotIn("as you saved", other, "another key's list knows nothing of these choices")
+
     def test_a_request_is_used_whole_or_not_at_all(self):
         self.call("save_my_settings", {"budgets": {"Groceries": 300}})
         before = self.saved()

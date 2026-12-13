@@ -707,8 +707,14 @@ def _named(names: dict[str, str], asked, what: str, also: dict[str, str] | None 
     return out
 
 
-def _accounts_text(rows: list[dict], state: dict, names: dict[str, str], today: date, said: list[str]) -> str:
+def _accounts_text(rows: list[dict], state: dict, names: dict[str, str], today: date, said: list[str],
+                   saved: dict | None = None, trouble: str = "") -> str:
+    """saved: the person's saved choices, which a money check uses without being told again: this list says the
+    same of each account as the check will (its nickname, the kind they said it is, whether it is left out)."""
     listed = {str(a["id"]): a for a in state["accounts"]}
+    names, before = connector_settings.named(names, saved)
+    was = {sf: old for old, sf in before.items()}
+    left, kinds = set(connector_settings.left_out(saved)), connector_settings.kinds(saved)
     out = [f"MY ACCOUNTS AT SIMPLEFIN, read {look._day(today.isoformat())}",
            "Read through SimpleFIN by the Money Check connector in the last 10 minutes. Account numbers are left out. "
            "The connector can only read.",
@@ -719,13 +725,19 @@ def _accounts_text(rows: list[dict], state: dict, names: dict[str, str], today: 
             out.append(f"- {name}: in {row['currency'] or 'another currency'}, so it is not read. Only US dollar accounts are.")
             continue
         account = listed.get(row["sf"]) or {}
-        balance = (" " + ai_summary._balance(account, row["kind"])) if account.get("balance_cents") is not None else ""
-        out.append(f"- {name}: {KIND_WORDS[row['kind']]} (a guess from its names).{balance}")
+        kind = kinds.get(row["sf"], row["kind"])
+        balance = (" " + ai_summary._balance(account, kind)) if account.get("balance_cents") is not None else ""
+        how = "as you saved" if row["sf"] in kinds else "a guess from its names"
+        called = f" Your name for it; the bank's is {was[row['sf']]}." if row["sf"] in was else ""
+        out.append(f"- {name}: {KIND_WORDS[kind]} ({how}).{balance}{called}"
+                   + (" LEFT OUT of money checks, as you saved." if row["sf"] in left else ""))
     if not rows:
         out.append("SimpleFIN lists no accounts for this key. Banks are connected at bridge.simplefin.org.")
     if said:
         out += ["", "SIMPLEFIN SAYS:"] + [f"- {text}" for text in said]
         out.append("A bank that needs signing in to again is fixed at bridge.simplefin.org, not here.")
+    if trouble:
+        out += ["", trouble]
     out += ["", "To leave an account out of a money check, or to correct what kind it is, call check_my_money with "
                 "leave_out or kinds, using the names above."]
     return "\n".join(out) + "\n"
@@ -736,8 +748,9 @@ def accounts(access: str, *, today: date | None = None, fetcher=None, until: flo
     today = today or date.today()
     root = Path(tempfile.mkdtemp(prefix="money-check-"))
     try:
+        saved, trouble = _saved(access)
         rows, state, names = _listed(root, _asking(access, fetcher, _now() + BUDGET if until is None else until))
-        return _accounts_text(rows, state, names, today, _said(state["messages"], _secrets(access)))
+        return _accounts_text(rows, state, names, today, _said(state["messages"], _secrets(access)), saved, trouble)
     finally:
         shutil.rmtree(root, ignore_errors=True)
 

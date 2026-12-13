@@ -125,7 +125,7 @@ def validate(filename: str, value) -> list[str]:
                             "purchase_apr", "autopay_amount", "due_date", "autopay_date", "as_of", "minimum_paid_for",
                             "minimum_payment_cleared_for", "minimum_payment_cleared_at", "balance_as_of_time",
                             "balance_source", "balance_identity", "balance_reconfirmation_required", "past_due", "business",
-                            "terms_unknown"), field + ".")
+                            "terms_unknown", "autopay_unknown"), field + ".")
                 for k in ("name", "pay_from", "autopay_note"):
                     if k in row and (row[k] is not None or k == "name"):
                         require(isinstance(row[k], str), field + "." + k, "a string")

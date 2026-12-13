@@ -164,12 +164,10 @@ def _facts(view: dict) -> dict | None:
     days = view.get("days") or []
     if not days:
         return None
-    low = min(days, key=lambda d: d["expected_cents"])
-    heavy = min(days, key=lambda d: d["low_cents"])
-    return {"low": low["expected_cents"], "low_on": low["date"], "heavy": heavy["low_cents"], "heavy_on": heavy["date"],
-            "below": next((d["date"] for d in days if d["expected_cents"] < 0), None),
-            "below_heavy": next((d["date"] for d in days if d["low_cents"] < 0), None),
-            "to": days[-1]["date"]}
+    said = view["summary"]      # forecast._summary: the same facts the dashboard's calendar and the to-do list read
+    return {"low": said["lowest"]["expected_cents"], "low_on": said["lowest"]["date"],
+            "heavy": said["heavy_lowest"]["low_cents"], "heavy_on": said["heavy_lowest"]["date"],
+            "below": said["below_zero"], "below_heavy": said["low_below_zero"], "to": said["end"]["date"]}
 
 
 def _below(f: dict) -> str:

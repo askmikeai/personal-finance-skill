@@ -220,6 +220,9 @@ class Cards(Case):
         self.assertTrue(card["autopay_unknown"])
         self.assertNotIn("No autopay", [f["text"] for f in card["flags"]])
         self.assertFalse([a for a in given["health"]["actions"] if a["id"].startswith("autopay:")])
+        # and it is a setting the program knows, not one it warns about on the screens
+        self.assertFalse([w for w in given["health"]["data_quality"]["warnings"] if "autopay_unknown" in w],
+                         given["health"]["data_quality"]["warnings"])
         said_none = unpacked(self.screens({"cards": {"Capital One Card (1)": {"apr": 24.99, "autopay": "none"}}}))
         card = next(c for c in said_none["health"]["cards"] if c["name"] == "Capital One Card (1)")
         self.assertIn("No autopay", [f["text"] for f in card["flags"]], "said to be off, it is off")
