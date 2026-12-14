@@ -36,6 +36,8 @@ STATUSES_SAID = {"keep": "keep", "cancel": "cancel", "cancelled": "canceled", "c
 TODO_SAID = {"done": "done", "later": "later", "undo": "undo"}
 KINDS = ("bank", "credit", "brokerage")
 MOST_NAME = 60
+MOST_KEY = 400                # characters in the kept name of a subscription or a to-do
+MOST_LIMIT = 100_000          # dollars a month, as finlib/budget.py takes (MAX_LIMIT); a test holds them equal
 
 
 class Refused(ValueError):
@@ -85,19 +87,24 @@ STREAM = "|account:"           # a subscription's key: its merchant, then the ac
 
 
 def portable_stream(key: str, sf_of: dict[str, str]) -> str | None:
-    """A subscription's key with its account written as SimpleFIN's id; only the account part is touched."""
+    """A subscription's key with its account written as SimpleFIN's id; only the account part is touched. A key can
+    end in "|" and a price, for a payee that bills one account at two prices: that ending is kept as it is."""
     merchant, sep, acct = key.rpartition(STREAM)
+    acct, bar, price = acct.partition("|")          # an account's id is quoted in a key, so it holds no "|" itself
     found = sf_of.get(unquote(acct)) if sep else None
-    return f"{merchant}{STREAM}<<{found}>>" if found else None
+    return f"{merchant}{STREAM}<<{found}>>{bar}{price}" if found else None
+
+
+_KEPT_STREAM = re.compile(r"<<([^<>]{1,200})>>(\|[^<>]{0,40})?")
 
 
 def local_stream(key: str, local_of: dict[str, str]) -> str | None:
     """A kept subscription's key with its account as one read, or one computer, names it. None when that account
     is not there."""
     merchant, sep, acct = key.rpartition(STREAM)
-    m = TOKEN.fullmatch(acct) if sep else None
+    m = _KEPT_STREAM.fullmatch(acct) if sep else None
     found = local_of.get(m.group(1)) if m else None
-    return f"{merchant}{STREAM}{quote(found, safe='')}" if found else None
+    return f"{merchant}{STREAM}{quote(found, safe='')}{m.group(2) or ''}" if found else None
 
 
 # ---------- what saved choices change in a read
@@ -132,38 +139,33 @@ def apply(conn, config, saved: dict | None, local_of: dict[str, str], today: dat
     database and config, the way the dashboard on a computer saves them."""
     if not saved:
         return
-    from . import budget, db, importer, report
-    stamp = db.now_iso()
+    from . import budget, choices, importer, report
     for key, v in (saved.get("subscriptions") or {}).items():
         here = local_stream(key, local_of)
         if here and v.get("status") in report.STATUSES:
-            conn.execute("INSERT OR REPLACE INTO recurring_status(stream_key, status, note, updated_at) VALUES(?, ?, ?, ?)",
-                         (here, v["status"], None, v.get("on") or stamp))
+            choices.set_subscription(conn, here, v["status"], when=v.get("on"))
     for aid, v in (saved.get("todos") or {}).items():
         here = local(aid, local_of)
-        if not here or v.get("status") not in ("done", "later"):
+        if not here or v.get("status") not in choices.TODO_STATUSES:
             continue
         if v["status"] == "later" and (v.get("until") or "") <= today.isoformat():
             continue                                    # put off until a day that has come
-        info = {"title": str(v.get("title") or "")[:200]}
-        moved = v.get("transfer")
+        moved, info = v.get("transfer"), None
         if isinstance(moved, dict):
             frm, to = local(moved.get("from", ""), local_of), local(moved.get("to", ""), local_of)
             if frm and to:
-                info.update({"type": "transfer", "from": frm, "to": to, "amount_cents": int(moved.get("amount_cents") or 0),
-                             "date": moved.get("date")})
-        conn.execute("INSERT OR REPLACE INTO action_status(id, status, until, data, updated_at) VALUES(?, ?, ?, ?, ?)",
-                     (here, v["status"], v.get("until"), json.dumps(info), stamp))
+                info = choices.transfer_info(frm, to, moved.get("amount_cents") or 0, moved.get("date"))
+        choices.set_todo(conn, here, v["status"], title=v.get("title") or "", until=v.get("until"), transfer=info)
     fixes = saved.get("categories") or {}
     for key, v in fixes.items():
-        conn.execute("INSERT OR REPLACE INTO merchant_rules(merchant_key, category, updated_at) VALUES(?, ?, ?)",
-                     (key, v["category"], stamp))
+        choices.set_category(conn, key, v["category"])
     if fixes:
         importer.recategorize(conn, rules_path)
     conn.commit()
-    limits = {c: v for c, v in (saved.get("budgets") or {}).items() if c in budget.flexible_categories()}
+    limits = {c: v for c, v in (saved.get("budgets") or {}).items() if c in budget.flexible_categories()
+              and isinstance(v, (int, float)) and not isinstance(v, bool) and 0 <= v <= budget.MAX_LIMIT}
     if limits:
-        budget.save_limits(config, limits, set(budget.flexible_categories()))
+        choices.set_budget(config, limits)
 
 
 # ---------- a request to save, checked against what one read holds
@@ -315,8 +317,8 @@ def change(saved: dict, request: dict, ctx: dict, today: date) -> list[str]:
             limits.pop(category, None)
             said.append(f"No limit for {category}.")
             continue
-        if isinstance(dollars, bool) or not isinstance(dollars, (int, float)) or not 0 <= dollars <= 1_000_000:
-            raise Refused("A budget limit is dollars a month, from 0 to 1,000,000, or null to stop tracking it.")
+        if isinstance(dollars, bool) or not isinstance(dollars, (int, float)) or not 0 <= dollars <= MOST_LIMIT:
+            raise Refused(f"A budget limit is dollars a month, from 0 to {MOST_LIMIT:,}, or null to stop tracking it.")
         limits[category] = round(float(dollars), 2)
         said.append(f"{category}: a limit of ${limits[category]:,.2f} a month.")
     new["accounts"] = {sf: a for sf, a in new.get("accounts", {}).items() if a}
@@ -346,6 +348,161 @@ def _map(value, what: str) -> dict:
     if not isinstance(value, dict) or len(value) > 50 or not all(isinstance(k, str) and 0 < len(k) <= 200 for k in value):
         raise Refused(f"{what} must be given by name: {{name: choice}}, at most 50 at a time.")
     return value
+
+
+# ---------- a whole file of choices, from the setup page
+
+PARTS = ("accounts", "cards", "subscriptions", "todos", "categories", "budgets")
+DAYS = ("last_check", "previous_check", "saved_on")
+MOST_IN_A_PART = 500
+_ID = re.compile(r"[^<>\x00-\x1f\x7f]{1,200}")
+_ONE_TOKEN = re.compile(r"<<[^<>\x00-\x1f\x7f]{1,200}>>")
+NOT_OURS = ("That file is not one of saved choices as Money Check or fin.py settings-export writes them, so nothing "
+            "was saved.")
+
+
+def _day(value) -> bool:
+    try:
+        return isinstance(value, str) and len(value) == 10 and bool(date.fromisoformat(value))
+    except ValueError:
+        return False
+
+
+def _words(value, most: int) -> bool:
+    return isinstance(value, str) and len(value) <= most and not re.search(r"[\x00-\x1f\x7f]", value)
+
+
+def _number(value, most: float) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and 0 <= value <= most
+
+
+def _only(entry, fields: tuple) -> bool:
+    return isinstance(entry, dict) and not set(entry) - set(fields)
+
+
+def checked(saved, categories: set[str], budget_categories: set[str]) -> dict:
+    """A whole kept form handed in from outside (the setup page's upload), or Refused. Only the fields this form
+    has may be in it, each of the kind and size it has here: a file with anything else in it, a balance or a list of
+    payments say, is turned away whole, so nothing but choices can be put in the box this way. The days of the last
+    checks are not taken from a file."""
+    def no() -> Refused:
+        return Refused(NOT_OURS)
+    if not _only(saved, ("v", *PARTS, *DAYS)) or saved.get("v") != VERSION:
+        raise no()
+    out: dict = empty()
+    for part in PARTS:
+        found = saved.get(part, {})
+        if not isinstance(found, dict) or len(found) > MOST_IN_A_PART:
+            raise no()
+    for day in DAYS:
+        if day in saved and not _day(saved[day]):
+            raise no()
+    for sf, a in saved.get("accounts", {}).items():
+        if not _ID.fullmatch(sf) or not _only(a, ("left_out", "kind", "nickname")) or not a:
+            raise no()
+        if a.get("left_out", True) is not True or a.get("kind", KINDS[0]) not in KINDS:
+            raise no()
+        if "nickname" in a and not (_words(a["nickname"], MOST_NAME) and plain(a["nickname"])):
+            raise no()
+    for sf, c in saved.get("cards", {}).items():
+        if not _ID.fullmatch(sf) or not _only(c, ("due_date", "minimum", "credit_limit", "apr", "autopay", "pay_from")) or not c:
+            raise no()
+        if "due_date" in c and not (isinstance(c["due_date"], str) and _day(c["due_date"].strip())):
+            raise no()
+        if not all(_number(c[k], most) for k, most in (("minimum", 1e6), ("credit_limit", 1e7), ("apr", 100)) if k in c):
+            raise no()
+        auto = c.get("autopay")
+        if not (auto is None or _number(auto, 1e6)
+                or (isinstance(auto, str) and auto.strip().lower() in ("none", "minimum", "full balance"))):
+            raise no()
+        if "pay_from" in c and not (isinstance(c["pay_from"], str) and _ONE_TOKEN.fullmatch(c["pay_from"])):
+            raise no()
+    for key, v in saved.get("subscriptions", {}).items():
+        merchant, sep, acct = key.rpartition(STREAM)
+        if (len(key) > MOST_KEY or not sep or not merchant or not _words(merchant, 200) or not _KEPT_STREAM.fullmatch(acct)
+                or not _only(v, ("status", "name", "on"))):
+            raise no()
+        if v.get("status") not in ("keep", "cancel", "canceled", "ignore") or not _words(v.get("name", ""), MOST_NAME) \
+                or not _day(v.get("on")):
+            raise no()
+    for ident, v in saved.get("todos", {}).items():
+        if not ident or not _words(ident, MOST_KEY) or not _only(v, ("status", "until", "title", "on", "transfer")):
+            raise no()
+        if v.get("status") not in ("done", "later") or not _words(v.get("title", ""), 200) or not _day(v.get("on")):
+            raise no()
+        if v.get("until") is not None and not _day(v["until"]):
+            raise no()
+        if (v["status"] == "later") != (v.get("until") is not None):
+            raise no()
+        moved = v.get("transfer")
+        if moved is not None:
+            if not _only(moved, ("from", "to", "amount_cents", "date")) or set(moved) != {"from", "to", "amount_cents", "date"}:
+                raise no()
+            if not all(isinstance(moved[k], str) and _ONE_TOKEN.fullmatch(moved[k]) for k in ("from", "to")) \
+                    or moved["from"] == moved["to"] or type(moved["amount_cents"]) is not int \
+                    or not 0 < moved["amount_cents"] < 1_000_000_000 or not _day(moved["date"]) or v["status"] != "done":
+                raise no()
+    for key, v in saved.get("categories", {}).items():
+        if not key or not _words(key, 200) or not _only(v, ("category", "name")) or v.get("category") not in categories \
+                or not _words(v.get("name", ""), MOST_NAME):
+            raise no()
+    for category, dollars in saved.get("budgets", {}).items():
+        if category not in budget_categories or not _number(dollars, MOST_LIMIT):
+            raise no()
+    for part in PARTS:
+        if saved.get(part):
+            out[part] = json.loads(json.dumps(saved[part]))
+    if _day(saved.get("saved_on")):
+        out["saved_on"] = saved["saved_on"]
+    return out
+
+
+def merge(kept: dict, new: dict, today: date) -> tuple[int, int]:
+    """Put a checked file of choices (new) into what is kept, in place. The newer choice wins: a subscription or a
+    to-do by the day it was chosen, anything else by the day each side was last saved, and the file when the days
+    are the same. Returns how many choices were taken from the file and how many of its choices were left because
+    what is kept is newer. The days of the last checks stay as they are kept."""
+    taken = left = 0
+    file_day, kept_day = new.get("saved_on") or today.isoformat(), kept.get("saved_on") or ""
+    for part in PARTS:
+        here = kept.get(part) or {}
+        for key, value in (new.get(part) or {}).items():
+            if here.get(key) == value:
+                continue
+            if key in here:
+                dated = part in ("subscriptions", "todos")
+                theirs = value.get("on", "") if dated else file_day
+                ours = (here[key].get("on") or "") if dated else kept_day
+                if theirs < ours:
+                    left += 1
+                    continue
+            here[key] = value
+            taken += 1
+        if here:
+            kept[part] = here
+    day = today.isoformat()
+    if kept.get("todos"):
+        kept["todos"] = {i: v for i, v in kept["todos"].items() if v.get("status") != "later" or (v.get("until") or "") > day}
+        if not kept["todos"]:
+            kept.pop("todos")
+    if taken:
+        kept["saved_on"] = day
+    kept["v"] = VERSION
+    return taken, left
+
+
+def accounts_named(saved: dict) -> set[str]:
+    """SimpleFIN's id of every account that saved choices are about."""
+    found = set((saved.get("accounts") or {})) | set((saved.get("cards") or {}))
+    for part in ("subscriptions", "todos"):
+        for key, v in (saved.get(part) or {}).items():
+            found.update(TOKEN.findall(key))
+            moved = v.get("transfer") if isinstance(v, dict) else None
+            if isinstance(moved, dict):
+                found.update(TOKEN.findall(str(moved.get("from", "")) + str(moved.get("to", ""))))
+    for c in (saved.get("cards") or {}).values():
+        found.update(TOKEN.findall(str(c.get("pay_from", ""))))
+    return found
 
 
 # ---------- saved choices said back

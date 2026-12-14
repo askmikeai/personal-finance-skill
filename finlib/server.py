@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 import mimetypes
-from datetime import date, timedelta
+from datetime import date
 from contextlib import closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -11,7 +11,7 @@ from urllib.parse import urlparse
 
 import threading
 
-from . import budget, db, quadrants, report, simplefin
+from . import choices, db, quadrants, report, simplefin
 from .categorize import CATEGORY_GROUPS
 from .importer import recategorize
 from .config import ConfigError, load_json, with_saved_notes
@@ -136,11 +136,7 @@ def make_handler(db_path: Path, rules_path: Path, static_dir: Path, demo: bool, 
                     if (not isinstance(key, str) or not 0 < len(key) <= 200 or status not in report.STATUSES
                             or (note is not None and (not isinstance(note, str) or len(note) > 2000))):
                         return self._json({"error": "bad status"}, 400)
-                    conn.execute(
-                        "INSERT INTO recurring_status(stream_key, status, note, updated_at) VALUES(?, ?, ?, ?) "
-                        "ON CONFLICT(stream_key) DO UPDATE SET status = excluded.status, "
-                        "note = COALESCE(excluded.note, recurring_status.note), updated_at = excluded.updated_at",
-                        (key, status, body.get("note"), db.now_iso()))
+                    choices.set_subscription(conn, key, status, note)
                     conn.commit()
                     return self._json({"ok": True})
                 if path == "/api/action":
@@ -148,30 +144,19 @@ def make_handler(db_path: Path, rules_path: Path, static_dir: Path, demo: bool, 
                     if (not isinstance(aid, str) or not 0 < len(aid) <= 200 or status not in ("done", "later", "undo")
                             or not isinstance(body.get("title") or "", str)):
                         return self._json({"error": "bad action"}, 400)
-                    if status == "undo":
-                        conn.execute("DELETE FROM action_status WHERE id = ?", (aid,))
-                    else:
-                        today = date.today()
-                        until = (today + timedelta(days=1)).isoformat() if status == "later" else None
-                        info = {"title": str(body.get("title") or "")[:200]}
-                        t = body.get("transfer")
-                        if isinstance(t, dict) and "from" in t and t["from"] is None:
-                            t = None    # no account could spare the money (actions.py): mark the to-do done, record no move
-                        if status == "done" and t is not None:
-                            known = {r["id"] for r in conn.execute("SELECT id FROM accounts")}
-                            if (not isinstance(t, dict) or not isinstance(t.get("from"), str)
-                                    or not isinstance(t.get("to"), str) or t["from"] not in known or t["to"] not in known
-                                    or t["from"] == t["to"] or type(t.get("amount_cents")) is not int
-                                    or not 0 < t["amount_cents"] < 1_000_000_000):
-                                return self._json({"error": "bad transfer"}, 400)
-                            info.update({"type": "transfer", "from": t["from"], "to": t["to"],
-                                         "amount_cents": t["amount_cents"], "date": today.isoformat()})
-                        data = json.dumps(info)
-                        conn.execute(
-                            "INSERT INTO action_status(id, status, until, data, updated_at) VALUES(?, ?, ?, ?, ?) "
-                            "ON CONFLICT(id) DO UPDATE SET status = excluded.status, until = excluded.until, "
-                            "data = excluded.data, updated_at = excluded.updated_at",
-                            (aid, status, until, data, db.now_iso()))
+                    today, moved = date.today(), None
+                    t = body.get("transfer")
+                    if isinstance(t, dict) and "from" in t and t["from"] is None:
+                        t = None    # no account could spare the money (actions.py): mark the to-do done, record no move
+                    if status == "done" and t is not None:
+                        known = {r["id"] for r in conn.execute("SELECT id FROM accounts")}
+                        if (not isinstance(t, dict) or not isinstance(t.get("from"), str)
+                                or not isinstance(t.get("to"), str) or t["from"] not in known or t["to"] not in known
+                                or t["from"] == t["to"] or type(t.get("amount_cents")) is not int
+                                or not 0 < t["amount_cents"] < 1_000_000_000):
+                            return self._json({"error": "bad transfer"}, 400)
+                        moved = choices.transfer_info(t["from"], t["to"], t["amount_cents"], today.isoformat())
+                    choices.set_todo(conn, aid, status, title=body.get("title") or "", transfer=moved, today=today)
                     conn.commit()
                     return self._json({"ok": True})
                 if path in ("/api/connect", "/api/match", "/api/sync", "/api/disconnect"):
@@ -184,10 +169,10 @@ def make_handler(db_path: Path, rules_path: Path, static_dir: Path, demo: bool, 
                                 return self._json({"error": "bad setup token"}, 400)
                             return self._json({"ok": True, **simplefin.connect(data_dir, config_dir, body["token"])})
                         if path == "/api/match":
-                            choices = body.get("choices")
-                            if not isinstance(choices, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in choices.items()):
+                            picks = body.get("choices")
+                            if not isinstance(picks, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in picks.items()):
                                 return self._json({"error": "Nothing to save."}, 400)
-                            simplefin.set_matches(config_dir, {str(k): str(v) for k, v in choices.items()})
+                            simplefin.set_matches(config_dir, {str(k): str(v) for k, v in picks.items()})
                             db.set_meta(conn, "simplefin_matches_changed", "1")   # lets the next sync run right away
                             conn.commit()
                             return self._json({"ok": True})
@@ -261,7 +246,7 @@ def make_handler(db_path: Path, rules_path: Path, static_dir: Path, demo: bool, 
                     if config_dir is None or demo:
                         return self._json({"error": "no budget in the demo"}, 400)
                     try:
-                        saved = budget.save_limits(Path(config_dir), body.get("limits"), set(budget.flexible_categories()))
+                        saved = choices.set_budget(Path(config_dir), body.get("limits"))
                     except ConfigError:
                         raise
                     except ValueError as e:
@@ -271,10 +256,7 @@ def make_handler(db_path: Path, rules_path: Path, static_dir: Path, demo: bool, 
                     key, category = body.get("merchant_key", ""), body.get("category")
                     if not isinstance(key, str) or not 0 < len(key) <= 200 or not isinstance(category, str) or category not in CATEGORY_GROUPS:
                         return self._json({"error": "bad category"}, 400)
-                    conn.execute(
-                        "INSERT INTO merchant_rules(merchant_key, category, updated_at) VALUES(?, ?, ?) "
-                        "ON CONFLICT(merchant_key) DO UPDATE SET category = excluded.category, updated_at = excluded.updated_at",
-                        (key, category, db.now_iso()))
+                    choices.set_category(conn, key, category)
                     recategorize(conn, rules_path)
                     conn.commit()
                     return self._json({"ok": True})

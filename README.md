@@ -41,6 +41,8 @@ From the command line you also get:
 | `python3 fin.py recurring` | lists recurring charges in the terminal |
 | `python3 fin.py cancel-guide` | writes every recurring charge and how to cancel it to `reports/` |
 | `python3 fin.py counseling-prep` | writes a worksheet for a session with a nonprofit credit counselor to `reports/` |
+| `python3 fin.py settings-export` | writes the dashboard's choices as a file for Money Check's setup page (see [docs/claude-connector.md](docs/claude-connector.md)) |
+| `python3 fin.py settings-import FILE` | brings in the choices saved by Money Check in Claude |
 | `python3 fin.py demo` | makes fake demo data |
 
 The `reports/` folder is private, like your data. A to-do item gets an "Open" button for a file in it only while that file exists: the prep sheet that `counseling-prep` writes, and two optional notes of your own, `reports/call-scripts.md` and `reports/debt-consolidation-research.md`.

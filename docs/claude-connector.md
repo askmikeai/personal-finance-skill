@@ -67,7 +67,8 @@ Already traded your token somewhere else, such as on the [phone page](phone-page
 - **Leave an account out,** or correct a wrong guess: "Check my money, but leave out the savings account", or "that one is a credit card". "Always leave it out" saves it.
 - **"Remember to keep Netflix"**, "mark that to-do done", "count Trader Joe's as Dining", "set my Groceries budget to $300 a month", "call this account Bills": Claude saves each one, and every later check uses it without being told again. A money check lists what is saved, the to-dos by name, and what is new since your last check.
 - **"Forget my saved choices"** deletes everything kept for your key.
-- **On a computer:** the setup page's **Download my saved choices** gives a file, and `python3 fin.py settings-import FILE` puts those choices into the dashboard there (`--dry-run` only says what would change). A choice made on the computer after the one in the file stays.
+- **On a computer:** the setup page's **Download my saved choices** gives a file, and `python3 fin.py settings-import FILE` puts those choices into the dashboard there (`--dry-run` only says what would change). A choice made on the computer after the one in the file stays. A choice about a payee the computer has no payments from is listed and not written.
+- **From a computer:** `python3 fin.py settings-export` writes the dashboard's choices (keep or cancel, to-dos, category fixes, budget limits, card details, nicknames, accounts set to skip) as one file with no balance or payment in it, and the setup page's **Upload my saved choices** puts it into what is kept for your key. The newer choice wins: a subscription or a to-do by the day it was chosen, anything else by the day each side was last saved. Choices about an account that is not matched to SimpleFIN on the computer cannot be carried, and the export says how many. An upload asks SimpleFIN once, for the account list, to see that the key is real.
 
 Limits:
 
@@ -157,7 +158,10 @@ If you run a copy for other people, you are holding their trust: their keys and 
   - accounts keep their ids whatever is left out, so a choice stays with its account; an account's old name still finds it after a nickname;
   - a tap on the screens is saved through the chat and drawn again, keeping what that chat left out, and the screens say what to tell Claude when the chat won't pass it on (in both browser engines);
   - the setup page downloads and deletes only with the key and never for a form sent from another website;
-  - `fin.py settings-import` puts each choice where the dashboard keeps its own, changes nothing with `--dry-run`, and keeps a newer choice made on the computer.
+  - `fin.py settings-import` puts each choice where the dashboard keeps its own, changes nothing with `--dry-run`, keeps a newer choice made on the computer and a note written there, and lists a choice about a payee the computer has no payments from in place of writing it;
+  - `fin.py settings-export` gives back what was brought in, writes a card that pays what it owes as "full balance" and no amount, holds no balance or payment, and says what it could not carry;
+  - the setup page's upload is refused for a form sent from another website, for a file over 64 KB, and for a file with anything in it but choices in their kept form (a balance, a list of payments, one extra field); a key SimpleFIN turns away gets no record; a newer choice already kept stays; what the page downloads goes back in unchanged;
+  - one file of the program writes these choices, for the dashboard, the import and Money Check alike (`finlib/choices.py`); a budget limit over what the dashboard takes is refused, and one kept from before stops no check.
 - The screens (`tests/test_connector.py`, `tests/test_screens_page.py` and `tests/connector_screens.test.cjs`):
   - the screens' data holds nothing the answer leaves out: no key, account number, SimpleFIN id or the bank's own lines, and no one paid through an app by name unless asked;
   - an answer that would carry the key in its screens is not sent, and a read too long to carry leaves out its oldest whole days;

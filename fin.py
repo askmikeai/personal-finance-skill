@@ -225,6 +225,20 @@ def cmd_settings_import(args) -> None:
         print("\nNothing was changed (--dry-run).")
 
 
+def cmd_settings_export(args) -> None:
+    from finlib import settings_export
+    p = paths(False)
+    saved, notes = settings_export.build(config_dir=ROOT / "config", db_path=p["db"])
+    said = settings_export.describe(saved, ROOT / "config")
+    if not said:
+        print("\n".join(["This dashboard has no choices to carry yet, so no file was written.", *notes]))
+        return
+    out = settings_export.write(saved, Path(args.out).expanduser())
+    print("\n".join([f"Wrote {out}: this dashboard's choices, with no balances or payments in it.", *said, *notes, "",
+                     "To use them in Claude: open Money Check's setup page, and under \"Your saved choices\" paste "
+                     "your key, choose this file and tap Upload."]))
+
+
 def cmd_demo(args) -> None:
     demo_data.make_demo(ROOT)
     p = paths(True)
@@ -245,7 +259,8 @@ def main() -> None:
                             ("connect", "connect your banks through SimpleFIN (asks for a setup token)"),
                             ("sync", "pull new transactions and balances from SimpleFIN"),
                             ("brief", "print today's briefing: balances, what comes out, what to do, what's new"),
-                            ("settings-import", "bring in the choices saved by Money Check in Claude (a file from its setup page)")):
+                            ("settings-import", "bring in the choices saved by Money Check in Claude (a file from its setup page)"),
+                            ("settings-export", "write this dashboard's choices as a file Money Check's setup page takes")):
         sp = sub.add_parser(name, help=help_text)
         if name == "sync":
             sp.add_argument("--force", action="store_true", help="sync even if the last sync was recent")
@@ -254,7 +269,10 @@ def main() -> None:
         if name == "settings-import":
             sp.add_argument("file", help="the file downloaded from Money Check's setup page")
             sp.add_argument("--dry-run", action="store_true", help="only say what would change")
-        if name not in ("demo", "cancel-guide", "counseling-prep", "connect", "sync", "brief", "settings-import"):
+        if name == "settings-export":
+            sp.add_argument("--out", default="money-check-saved-choices.json", metavar="FILE",
+                            help="where to write the file (default: money-check-saved-choices.json here)")
+        if name not in ("demo", "cancel-guide", "counseling-prep", "connect", "sync", "brief", "settings-import", "settings-export"):
             sp.add_argument("--demo", action="store_true", help="use the fake demo data")
         if name == "serve":
             sp.add_argument("--port", type=int, default=8765)
@@ -297,6 +315,8 @@ def main() -> None:
         cmd_brief(args)
     elif args.cmd == "settings-import":
         cmd_settings_import(args)
+    elif args.cmd == "settings-export":
+        cmd_settings_export(args)
 
 
 if __name__ == "__main__":

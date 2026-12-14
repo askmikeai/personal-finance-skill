@@ -58,7 +58,7 @@ from html import escape
 from pathlib import Path
 from secrets import token_bytes
 
-from . import (accounts_setup, ai_summary, brief, budget, categorize, connector_answers, connector_settings, db, locked_box, look,
+from . import (accounts_setup, ai_summary, brief, budget, categorize, choices, connector_answers, connector_settings, db, locked_box, look,
                report, screens_page, simplefin)
 from .simplefin import SimpleFinError
 
@@ -69,6 +69,9 @@ ROOT = "/simplefin"                     # where SimpleFIN's bridge answers on th
 CLAIMS = ROOT + "/claim/"               # where a setup token is traded there
 PROTOCOLS = ("2025-11-25", "2025-06-18", "2025-03-26")     # MCP versions this server speaks, newest first
 MAX_BODY = 20_000                       # bytes in one request: Claude's are a few hundred
+MAX_UPLOAD = 64 * 1024                  # bytes in a file of saved choices sent to the setup page: what one record holds
+MAX_UPLOAD_BODY = MAX_UPLOAD + 8_000    # that file inside its form, with the key beside it
+UPLOAD_PATH = "/settings/upload"        # the one address that takes more than MAX_BODY
 MAX_BATCH = 8                           # messages in one request, for a client that sends several at once
 MAX_ANSWER = 10_000_000                 # bytes read from one answer of SimpleFIN's
 MAX_TEXT = 60_000                       # characters in one answer to Claude, which takes about 150,000
@@ -180,8 +183,7 @@ PEOPLE_INPUT = {"type": "boolean",
                 "description": ("Include the names of people paid or paying through Zelle, Venmo, Cash App or Apple "
                                 "Cash. Default false: they are written as \"a person\". Someone paid another way, such "
                                 "as by check or PayPal, is named either way.")}
-CARD_FIELDS = ("due_date", "minimum", "credit_limit", "apr", "autopay", "pay_from")
-AUTOPAY_WORDS = ("none", "minimum", "full balance")
+CARD_FIELDS, AUTOPAY_WORDS = choices.CARD_FIELDS, choices.AUTOPAY_WORDS
 CARDS_INPUT = {
     "type": "object",
     "description": ("What the person said about their credit cards, by each card's name in the ACCOUNTS list. Banks "
@@ -713,27 +715,20 @@ def _listed(root: Path, ask) -> tuple[list[dict], dict, dict[str, str]]:
     return rows, state, names
 
 
-def _named(names: dict[str, str], asked, what: str, also: dict[str, str] | None = None) -> dict[str, str]:
-    """{SimpleFIN's id: what was asked for it}, from {an account's name here: what was asked}. also: {a name an
-    account had before its nickname: its id}, which still finds it. Raises Problem for a name no account has:
-    leaving the wrong account in is worse than answering nothing."""
-    def plain(name) -> str:     # no case, no extra spaces, and no "\ufffd" from a name written before those were taken out
-        return " ".join(str(name).replace("\ufffd", "").lower().split())
-    by_name: dict[str, list[str]] = {}
-    for ident, name in names.items():
-        by_name.setdefault(plain(name), []).append(ident)
-    for name, ident in (also or {}).items():
-        if ident in names:
-            by_name.setdefault(plain(name), []).append(ident)
-    out = {}
-    for name, value in asked.items():
-        found = by_name.get(plain(name))
-        if not found:
-            raise Problem(f"No account is called \"{str(name)[:80]}\", so nothing was read. To {what}, use a name "
-                          "exactly as it is written here: " + "; ".join(sorted(names.values())) + ".")
-        for ident in found:
-            out[ident] = value
-    return out
+def _refusing(check):
+    """One of finlib/choices.py's checks, answering with a Problem: what Claude is told in place of an answer."""
+    def checked(*args, **more):
+        try:
+            return check(*args, **more)
+        except choices.Refused as exc:
+            raise Problem(str(exc)) from None
+    return checked
+
+
+_named = _refusing(choices.named)             # {SimpleFIN's id: what was asked for it}, from accounts by name
+_when = _refusing(choices.when)               # a day written YYYY-MM-DD
+_amount = _refusing(choices.amount)           # a number from 0 to the most allowed
+_card_terms = _refusing(choices.card_terms)   # the cards.json fields for each card, from the cards input
 
 
 def _accounts_text(rows: list[dict], state: dict, names: dict[str, str], today: date, said: list[str],
@@ -786,76 +781,6 @@ def accounts(access: str, *, today: date | None = None, fetcher=None, until: flo
 
 SCREENS_NOTE = ("Banks don't send card due dates, minimums, limits, interest rates or autopay through SimpleFIN. Tell "
                 "Claude what they are and Money Check uses them, and remembers them when you ask it to.")
-
-
-def _when(value, what: str) -> date:
-    """A day written YYYY-MM-DD, or Problem."""
-    try:
-        if isinstance(value, str) and len(value.strip()) == 10:
-            return date.fromisoformat(value.strip())
-    except ValueError:
-        pass
-    raise Problem(f"{what} must be a day written YYYY-MM-DD, such as 2026-12-18.")
-
-
-def _amount(value, what: str, most: float) -> float:
-    """A number from 0 to most, or Problem."""
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 <= value <= most:
-        raise Problem(f"{what} must be a number from 0 to {most:,.0f}.")
-    return round(float(value), 2)
-
-
-def _card_terms(credit: dict[str, str], bank: dict[str, str], given, also: dict[str, str] | None = None) -> dict[str, dict]:
-    """{account id: the cards.json fields for it} from the cards input: what the person said about each card, by its
-    name. credit, bank: the cards' and bank accounts' names by their ids. Raises Problem for anything that cannot be
-    used as it was given, so that a mistyped date never quietly leaves a card out."""
-    if given is None:
-        return {}
-    if not isinstance(given, dict) or len(given) > 50:
-        raise Problem("cards must give each card's details by its name: {card name: {due_date, minimum, credit_limit, "
-                      "apr, autopay, pay_from}}.")
-    out = {}
-    for ident, said in _named(credit, given, "give a card's details", also).items():
-        name = credit[ident]
-        if not isinstance(said, dict) or not said or set(said) - set(CARD_FIELDS):
-            raise Problem(f"The details for {name} can be: " + ", ".join(CARD_FIELDS) + ".")
-        terms: dict = {"terms_unknown": False}
-        if "due_date" in said:
-            terms["due_date"] = _when(said["due_date"], f"{name}'s due_date").isoformat()
-        for key, field, most in (("minimum", "minimum_due", 1e6), ("credit_limit", "credit_line", 1e7), ("apr", "purchase_apr", 100)):
-            if key in said:
-                terms[field] = _amount(said[key], f"{name}'s {key}", most)
-        auto = said.get("autopay")
-        word = auto.strip().lower() if isinstance(auto, str) else None
-        if auto is None:
-            terms["autopay_unknown"] = True           # not "no autopay": nobody said
-        elif word == "none":
-            terms["autopay_amount"] = None
-        elif word == "minimum":
-            if "minimum_due" not in terms:
-                raise Problem(f"Autopay pays the minimum on {name}: give its minimum too.")
-            terms["autopay_amount"] = terms["minimum_due"]
-        elif word == "full balance":
-            terms["autopay_full"] = True              # what it owes, once the sync has filled that in (_whole_balances)
-        elif isinstance(auto, str):
-            raise Problem(f"{name}'s autopay must be an amount in dollars, or one of: " + ", ".join(AUTOPAY_WORDS) + ".")
-        else:
-            terms["autopay_amount"] = _amount(auto, f"{name}'s autopay", 1e6) or None
-        pays = terms.get("autopay_amount") or terms.get("autopay_full") or terms.get("minimum_due")
-        if pays and "due_date" not in terms:
-            raise Problem(f"Give {name}'s due_date too: its payment is put on the calendar on that day.")
-        if terms.get("autopay_amount") or terms.get("autopay_full"):
-            terms["autopay_date"] = terms["due_date"]
-        if "pay_from" in said:
-            if not isinstance(said["pay_from"], str):
-                raise Problem(f"{name}'s pay_from must be a bank account's name.")
-            terms["pay_from"] = next(iter(_named(bank, {said["pay_from"]: True}, f"pay {name} from", also)))
-        elif pays and len(bank) == 1:
-            terms["pay_from"] = next(iter(bank))
-        elif pays:
-            raise Problem(f"Say which bank account pays {name} (pay_from), by its name: " + "; ".join(sorted(bank.values())) + ".")
-        out[ident] = terms
-    return out
 
 
 def _card_entries(config: Path, terms: dict[str, dict] | None = None) -> None:
@@ -1811,7 +1736,16 @@ def _saved_box() -> str:
             '<p><label><input type="checkbox" name="sure" value="yes"> Delete everything Money Check keeps for this key'
             '</label> <button class="btn quiet" type="submit" formaction="/settings/forget">Delete</button></p></form>'
             '<p class="muted small">On a computer, <code>python3 fin.py settings-import FILE</code> puts the downloaded '
-            "file into the dashboard. Asking Claude to “forget my saved choices” deletes them too.</p></section>")
+            "file into the dashboard. Asking Claude to “forget my saved choices” deletes them too.</p>"
+            f'<form method="post" action="{UPLOAD_PATH}" enctype="multipart/form-data" autocomplete="off">'
+            "<h2>Bring choices from a computer</h2>"
+            "<p>A file made by <code>python3 fin.py settings-export</code>, or one downloaded here before. The newer "
+            "choice wins. It costs one of SimpleFIN's requests, to see that the key is yours.</p>"
+            '<label for="upkey">Your key</label>'
+            '<input id="upkey" name="key" type="password" required spellcheck="false" autocapitalize="off" autocorrect="off">'
+            '<label for="upfile">The file</label>'
+            '<input id="upfile" name="file" type="file" required accept=".json,application/json">'
+            '<button class="btn" type="submit">Upload my saved choices</button></form></section>')
 
 
 def _settings(build: dict, body: bytes, action: str) -> tuple[int, dict, bytes]:
@@ -1845,6 +1779,84 @@ def _settings(build: dict, body: bytes, action: str) -> tuple[int, dict, bytes]:
                  "Content-Disposition": 'attachment; filename="money-check-saved-choices.json"',
                  "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'", "Referrer-Policy": "no-referrer",
                  "X-Content-Type-Options": "nosniff"}, out
+
+
+def _form(headers: dict, body: bytes) -> dict[str, bytes]:
+    """The fields of a form sent as multipart/form-data, each one's bytes by its name. Nothing is written to disk."""
+    from email.parser import BytesParser
+    from email.policy import HTTP
+    kind = headers.get("content-type", "")
+    if not kind.lower().startswith("multipart/form-data") or "\n" in kind or "\r" in kind:
+        return {}
+    try:
+        message = BytesParser(policy=HTTP).parsebytes(b"Content-Type: " + kind.encode("latin-1") + b"\r\n\r\n" + body)
+    except Exception:
+        return {}
+    out: dict[str, bytes] = {}
+    if not message.is_multipart():
+        return out
+    for part in list(message.iter_parts())[:5]:
+        name = part.get_param("name", header="content-disposition")
+        found = part.get_payload(decode=True)
+        if isinstance(name, str) and isinstance(found, bytes) and name not in out:
+            out[name] = found
+    return out
+
+
+def _upload(build: dict, headers: dict, body: bytes, fetcher, today: date | None) -> tuple[int, dict, bytes]:
+    """Put a file of saved choices (fin.py settings-export, or this page's own download) into what is kept for the
+    key pasted beside it. The file is checked whole before anything is saved (connector_settings.checked), and the
+    key is tried at SimpleFIN first: a made-up key never gets a record."""
+    if BOX is None:
+        return _home(build, NO_SAVING_PAGE)
+    today = today or date.today()
+    form = _form(headers, body)
+    try:
+        access = access_from("".join(form.get("key", b"").decode("utf-8").split()))
+    except (ValueError, UnicodeDecodeError):
+        return _home(build, "That is not a Money Check key. Paste the key you gave Claude, the one this page showed you.")
+    raw = form.get("file", b"")
+    if not raw:
+        return _home(build, "Choose the file first, then tap Upload. Nothing was saved.")
+    if len(raw) > MAX_UPLOAD:
+        return _home(build, f"That file is more than Money Check keeps for one person ({MAX_UPLOAD // 1024} KB). Nothing was saved.", 413)
+    try:
+        def no_constant(_value):
+            raise ValueError
+        sent = json.loads(raw.decode("utf-8"), parse_constant=no_constant)
+        if not isinstance(sent, dict) or set(sent) - {"money_check_settings", "made", "saved"} or sent.get("money_check_settings") != 1:
+            raise connector_settings.Refused(connector_settings.NOT_OURS)
+        new = connector_settings.checked(sent.get("saved"), set(categorize.CATEGORY_GROUPS), set(budget.flexible_categories()))
+    except (ValueError, UnicodeDecodeError, RecursionError):
+        return _home(build, connector_settings.NOT_OURS, 400)
+    root = Path(tempfile.mkdtemp(prefix="money-check-"))
+    try:                                      # one request, no transactions: is this a key SimpleFIN knows?
+        _rows, _state, names = _listed(root, _asking(access, fetcher, _now() + BUDGET))
+    except (Problem, SimpleFinError) as exc:
+        why = str(exc)
+        if any(piece in why for piece in _secrets(access)):
+            why = UNREACHED
+        return _home(build, f"{_visible(why)[:600]} Nothing was saved.")
+    except Exception:
+        return _home(build, "SimpleFIN could not be asked about this key just now. Nothing was saved.")
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+    try:
+        kept = BOX.read(access) or connector_settings.empty()
+        taken, left = connector_settings.merge(kept, new, today)
+        if taken:
+            BOX.write(access, kept)
+    except locked_box.Unavailable as exc:
+        return _home(build, f"{exc} Try again in a minute.")
+    except ValueError as exc:
+        return _home(build, f"{exc} Nothing was saved.", 413)
+    waiting = len(connector_settings.accounts_named(new) - set(names))
+    return _home(build, (f"Saved {taken} choice{'s' if taken != 1 else ''} from the file." if taken
+                         else "Nothing in the file was new, so nothing was changed.")
+                 + (f" {left} {'were' if left != 1 else 'was'} left as Money Check has {'them' if left != 1 else 'it'}: "
+                    "the choice kept here is newer." if left else "")
+                 + (f" The file names {waiting} account{'s' if waiting != 1 else ''} SimpleFIN does not list for this "
+                    "key; choices about them are kept and wait." if waiting and taken else ""))
 
 
 def install_link(address: str) -> str:
@@ -1954,7 +1966,7 @@ def respond(method: str, path: str, headers: dict, body: bytes = b"", *, build: 
     method = (method or "").upper()
     path = (path or "/").split("?", 1)[0].rstrip("/") or "/"
     _sweep()
-    if len(body or b"") > MAX_BODY:
+    if len(body or b"") > (MAX_UPLOAD_BODY if path == UPLOAD_PATH and method == "POST" else MAX_BODY):
         return _json(413, _refusal(None, -32600, "Request too large"))
     try:
         if path == "/mcp":
@@ -1975,6 +1987,10 @@ def respond(method: str, path: str, headers: dict, body: bytes = b"", *, build: 
             if not _from_this_page(headers):
                 return _home(build, "That was sent from another website, so it was not read.", 403)
             return _settings(build, body or b"", path.rsplit("/", 1)[1])
+        if path == UPLOAD_PATH and method == "POST":
+            if not _from_this_page(headers):
+                return _home(build, "That was sent from another website, so it was not read.", 403)
+            return _upload(build, headers, body or b"", fetcher, today)
         if path.startswith("/settings"):
             return 303, {"Location": "/", "Cache-Control": "no-store"}, b""
         return _page("<h1>Nothing is here</h1><p><a href=\"/\">Money Check for Claude</a></p>", 404)
@@ -1990,8 +2006,11 @@ def app(environ, start_response, build: dict | None = None):
     MONEY_CHECK_RUNS, MONEY_CHECK_REPO, MONEY_CHECK_COMMIT, MONEY_CHECK_ADDRESS."""
     import os
     headers = {key[5:].replace("_", "-").lower(): value for key, value in environ.items() if key.startswith("HTTP_")}
+    if environ.get("CONTENT_TYPE"):
+        headers["content-type"] = environ["CONTENT_TYPE"]
     try:
-        length = min(int(environ.get("CONTENT_LENGTH") or 0), MAX_BODY + 1)
+        most = MAX_UPLOAD_BODY if (environ.get("PATH_INFO") or "").rstrip("/") == UPLOAD_PATH else MAX_BODY
+        length = min(int(environ.get("CONTENT_LENGTH") or 0), most + 1)
     except ValueError:
         length = 0
     body = environ["wsgi.input"].read(length) if length > 0 else b""

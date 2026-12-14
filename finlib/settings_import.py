@@ -1,7 +1,7 @@
 """python3 fin.py settings-import FILE: the choices saved by Money Check in Claude, put into this computer's dashboard.
 
 The file comes from Money Check's setup page ("Download my saved choices"). It names accounts by SimpleFIN's own ids,
-and config/simplefin_map.json says which of this computer's accounts each one is. Keep or cancel, to-dos done or put
+and config/simplefin_map.json says which of this computer's accounts each one is. A choice about a payee this computer has no payments from is listed, not written. Keep or cancel, to-dos done or put
 off, category fixes, budget limits, card details and nicknames are written where the dashboard keeps its own. A
 choice made here after the one in the file stays. Accounts left out and account kinds are only listed: this
 computer decides those in its own account matching. The file holds no balances or payments."""
@@ -12,7 +12,7 @@ from contextlib import closing
 from datetime import date
 from pathlib import Path
 
-from . import budget, categorize, connector_settings, db, importer, report, simplefin
+from . import budget, categorize, choices, connector_settings, db, importer, report, simplefin
 
 MOST_BYTES = 256 * 1024
 
@@ -52,17 +52,20 @@ def run(saved: dict, *, config_dir: Path, db_path: Path, rules_path: Path, today
         if ident in mine:
             here[sf] = ident
     would = "" if write else "Would: "
-    out, elsewhere = [], 0
+    out, elsewhere, unknown = [], 0, []
 
     def name(sf: str) -> str:
         return mine[here[sf]].get("nickname") or mine[here[sf]]["name"]
 
     with closing(db.connect(db_path)) as conn:
-        stamp = db.now_iso()
+        payees = {r[0] for r in conn.execute("SELECT DISTINCT merchant_key FROM transactions WHERE merchant_key IS NOT NULL")}
         for key, v in (saved.get("subscriptions") or {}).items():
             local = connector_settings.local_stream(key, here)
             if not local or not isinstance(v, dict) or v.get("status") not in report.STATUSES:
                 elsewhere += 1
+                continue
+            if key.rpartition(connector_settings.STREAM)[0] not in payees:
+                unknown.append(str(v.get("name") or "a subscription"))
                 continue
             row = conn.execute("SELECT status, updated_at FROM recurring_status WHERE stream_key = ?", (local,)).fetchone()
             if row and row["status"] == v["status"]:
@@ -71,12 +74,11 @@ def run(saved: dict, *, config_dir: Path, db_path: Path, rules_path: Path, today
                 out.append(f"Kept this computer's newer choice for {v.get('name') or 'a subscription'}.")
                 continue
             if write:
-                conn.execute("INSERT OR REPLACE INTO recurring_status(stream_key, status, note, updated_at) VALUES(?, ?, ?, ?)",
-                             (local, v["status"], None, stamp))
+                choices.set_subscription(conn, local, v["status"])
             out.append(f"{would}{v.get('name') or 'A subscription'}: {v['status']}.")
         for aid, v in (saved.get("todos") or {}).items():
             local = connector_settings.local(aid, here)
-            if not local or not isinstance(v, dict) or v.get("status") not in ("done", "later"):
+            if not local or not isinstance(v, dict) or v.get("status") not in choices.TODO_STATUSES:
                 elsewhere += 1
                 continue
             if v["status"] == "later" and (v.get("until") or "") <= today.isoformat():
@@ -86,27 +88,26 @@ def run(saved: dict, *, config_dir: Path, db_path: Path, rules_path: Path, today
                 continue
             if not _newer(v.get("on"), row["updated_at"] if row else None):
                 continue
-            info = {"title": str(v.get("title") or "")[:200]}
-            moved = v.get("transfer")
+            title, moved, info = str(v.get("title") or "")[:200], v.get("transfer"), None
             if isinstance(moved, dict):
                 frm, to = connector_settings.local(str(moved.get("from", "")), here), connector_settings.local(str(moved.get("to", "")), here)
                 if frm and to:
-                    info.update({"type": "transfer", "from": frm, "to": to,
-                                 "amount_cents": int(moved.get("amount_cents") or 0), "date": moved.get("date")})
+                    info = choices.transfer_info(frm, to, moved.get("amount_cents") or 0, moved.get("date"))
             if write:
-                conn.execute("INSERT OR REPLACE INTO action_status(id, status, until, data, updated_at) VALUES(?, ?, ?, ?, ?)",
-                             (local, v["status"], v.get("until"), json.dumps(info), stamp))
-            out.append(f"{would}To-do \"{info['title'] or local}\": {'done' if v['status'] == 'done' else 'put off'}.")
+                choices.set_todo(conn, local, v["status"], title=title, until=v.get("until"), transfer=info)
+            out.append(f"{would}To-do \"{title or local}\": {'done' if v['status'] == 'done' else 'put off'}.")
         fixed = 0
         for key, v in (saved.get("categories") or {}).items():
             if not isinstance(v, dict) or v.get("category") not in categorize.CATEGORY_GROUPS:
+                continue
+            if key not in payees:
+                unknown.append(str(v.get("name") or key))
                 continue
             row = conn.execute("SELECT category FROM merchant_rules WHERE merchant_key = ?", (key,)).fetchone()
             if row and row["category"] == v["category"]:
                 continue
             if write:
-                conn.execute("INSERT OR REPLACE INTO merchant_rules(merchant_key, category, updated_at) VALUES(?, ?, ?)",
-                             (key, v["category"], stamp))
+                choices.set_category(conn, key, v["category"])
             fixed += 1
             out.append(f"{would}{v.get('name') or key} counts as {v['category']}.")
         if write:
@@ -114,49 +115,48 @@ def run(saved: dict, *, config_dir: Path, db_path: Path, rules_path: Path, today
                 importer.recategorize(conn, rules_path)
             conn.commit()
     limits = {c: v for c, v in (saved.get("budgets") or {}).items()
-              if c in budget.flexible_categories() and isinstance(v, (int, float)) and not isinstance(v, bool)}
+              if c in budget.flexible_categories() and isinstance(v, (int, float)) and not isinstance(v, bool)
+              and 0 <= v <= budget.MAX_LIMIT}
     if limits:
         if write:
-            budget.save_limits(config_dir, limits, set(budget.flexible_categories()))
+            choices.set_budget(config_dir, limits)
         out.append(f"{would}Budget limits a month: " + "; ".join(f"{c} ${v:,.2f}" for c, v in sorted(limits.items())) + ".")
     out += _cards(saved, config_dir, mine, here, write, would)
-    nicknamed = False
     for sf, a in (saved.get("accounts") or {}).items():
         if sf not in here or not isinstance(a, dict):
             continue
         if a.get("nickname") and mine[here[sf]].get("nickname") != a["nickname"]:
             out.append(f"{would}{mine[here[sf]]['name']} is called {a['nickname']}.")
             mine[here[sf]]["nickname"] = a["nickname"]
-            nicknamed = True
+            if write:
+                choices.set_nickname(config_dir, here[sf], a["nickname"])
         if a.get("left_out"):
             out.append(f"Left out on Money Check, still read here: {name(sf)}. To leave it out here too, set it to "
                        "skip in the dashboard's account matching.")
         if a.get("kind") and a["kind"] != mine[here[sf]].get("type"):
             out.append(f"Money Check reads {name(sf)} as {a['kind']}; this computer reads it as {mine[here[sf]].get('type')}.")
-    if nicknamed and write:
-        simplefin._write_json(config_dir / "accounts.json", {"accounts": list(mine.values())})
     if elsewhere:
         out.append(f"{elsewhere} choice{'s are' if elsewhere != 1 else ' is'} about accounts this computer does not have "
                    "matched to SimpleFIN, so left as they are.")
+    if unknown:
+        shown = sorted(set(unknown))
+        out.append("Not brought in, because this computer has no payee by that name: " + "; ".join(shown[:20])
+                   + (f" and {len(shown) - 20} more" if len(shown) > 20 else "")
+                   + ". This computer may not have those payments yet, or config/rules.json gives the payee another "
+                     "name here. Import or sync first, then run this again.")
     return out
 
 
 def _cards(saved: dict, config_dir: Path, mine: dict, here: dict, write: bool, would: str) -> list[str]:
-    """Card details into config/cards.json, the way Money Check uses them (finlib/connector.py, _card_terms)."""
-    from . import connector
+    """Card details into config/cards.json, checked the way Money Check checks them (finlib/choices.py, card_terms)."""
     kept = {sf: v for sf, v in (saved.get("cards") or {}).items() if sf in here and isinstance(v, dict)}
-    if not kept:
-        return []
     credit = {i: a.get("nickname") or a["name"] for i, a in mine.items() if a.get("type") == "credit"}
     bank = {i: a.get("nickname") or a["name"] for i, a in mine.items() if a.get("type") == "bank"}
-    path = config_dir / "cards.json"
-    cards = simplefin._read_json(path, {}) or {}
-    entries = cards.setdefault("cards", [])
     out = []
     for sf, said in kept.items():
         ident = here[sf]
         if ident not in credit:
-            out.append(f"Card details for {credit.get(ident) or mine[ident]['name']} left out: it is not a credit card here.")
+            out.append(f"Card details for {mine[ident]['name']} left out: it is not a credit card here.")
             continue
         said = dict(said)
         pay = said.get("pay_from")
@@ -165,19 +165,11 @@ def _cards(saved: dict, config_dir: Path, mine: dict, here: dict, write: bool, w
             if not said["pay_from"]:
                 said.pop("pay_from")
         try:
-            terms = connector._card_terms(credit, bank, {credit[ident]: said}).get(ident, {})
-        except connector.Problem as exc:
+            terms = choices.card_terms(credit, bank, {credit[ident]: said}).get(ident, {})
+        except choices.Refused as exc:
             out.append(f"Card details for {credit[ident]} left out: {exc}")
             continue
-        entry = next((c for c in entries if c.get("account_id") == ident), None)
-        if entry is None:
-            entry = {"account_id": ident, "name": mine[ident]["name"]}
-            entries.append(entry)
-        entry.pop("terms_unknown", None)
-        if terms.pop("autopay_full", False):
-            terms["autopay_amount"] = round(max(float(entry.get("balance") or 0), 0), 2) or None
-        entry.update(terms)
+        if write:
+            choices.set_card(config_dir, ident, mine[ident]["name"], terms)
         out.append(f"{would}Card details for {credit[ident]}: " + ", ".join(sorted(k for k in said if k != "pay_from")) + ".")
-    if write and out:
-        simplefin._write_json(path, cards)
     return out
