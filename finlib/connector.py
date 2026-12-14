@@ -43,7 +43,6 @@ import json
 import http.client
 import re
 import shutil
-import ssl
 import sys
 import tempfile
 import threading

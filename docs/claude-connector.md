@@ -146,6 +146,8 @@ If you run a copy for other people, you are holding their trust: their keys and 
   - two accounts with one name stay apart and keep their numbers, and what the answer says it leaves out is what it leaves out;
   - the setup page trades a token once, runs one small script of its own on each of its two pages, loads nothing from anywhere, and does not read a form sent from another website;
   - a built copy does a whole money check with only the files the build carried.
+- One made-up bank asked through every door (`tests/test_doors_match.py`): the dashboard's data, `fin.py brief`, the look (from a bank sync and from CSV files) and Money Check's text, screens and payment search count the same transactions as spending, the same subscriptions and bills at the same monthly cost, the same fees and the same spending by month. The computer and Money Check give one forecast, one "available to spend" and one to-do list. A subscription marked cancelled or "not recurring" leaves the text's count as it leaves the screens'.
+- On a computer too, no redirect from SimpleFIN is followed (`tests/test_simplefin_redirects.py`, two servers on one computer). The connector uses the same code.
 - Saved choices (`tests/test_locked_box.py` and `tests/test_connector_memory.py`, with a stand-in database in memory):
   - a record can't be read without both the person's key and the server's secret, holds no key, name or choice in readable form, and doesn't open when copied under another name or damaged;
   - two keys never see each other's choices, and forget_me deletes only that key's record;

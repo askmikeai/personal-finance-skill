@@ -14,7 +14,7 @@ from collections import defaultdict
 from datetime import date, timedelta
 from pathlib import Path
 
-from . import regular
+from . import regular, words
 
 LINKS = (
     ("wf-", "Open Wells Fargo", "https://connect.secure.wellsfargo.com/accounts/start"),
@@ -59,7 +59,7 @@ def nice(d: date) -> str:
 
 
 def money(cents: int, exact: bool = False) -> str:
-    return f"${cents / 100:,.2f}" if exact else f"${cents / 100:,.0f}"
+    return words.money(cents, whole=not exact)
 
 
 def short_bill(name: str) -> str:

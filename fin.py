@@ -24,7 +24,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 
-from finlib import brief, cancel_guide, counseling, db, demo as demo_data, health, importer, look, look_page, report, server, simplefin  # noqa: E402
+from finlib import brief, cancel_guide, counseling, db, demo as demo_data, health, importer, look, look_page, report, server, simplefin, words  # noqa: E402
 from finlib.config import ConfigError  # noqa: E402
 
 NO_DATA = ("No transactions yet, so there is nothing to report. To bring your bank data in:\n"
@@ -42,8 +42,7 @@ def paths(demo: bool) -> dict[str, Path]:
             "accounts": ROOT / "config" / "accounts.json"}
 
 
-def money(cents: int) -> str:
-    return f"${cents / 100:,.2f}"
+money = words.money
 
 
 def run_import(demo: bool) -> None:

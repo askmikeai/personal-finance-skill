@@ -12,6 +12,8 @@ import re
 from collections import defaultdict
 from datetime import date, timedelta
 
+from . import words
+
 MAX_ROWS = 200          # payments listed one by one; the totals always cover every one found
 TOP = 15                # payees listed in the totals, the largest first
 MAX_WARNINGS = 6        # the forecast's own limits, passed on as they are, at most this many
@@ -20,22 +22,7 @@ DIRECTIONS = ("out", "in", "both")
 ALL = "all"             # the projection's view of every bank account together (finlib/forecast.py)
 
 
-def dollars(cents: int, sign: bool = False) -> str:
-    """$1,234.50; −$1,234.50 for less than nothing; with sign, +$1,234.50 for more than nothing as well."""
-    text = f"${abs(cents) / 100:,.2f}"
-    if cents < 0:
-        return "−" + text
-    return ("+" + text) if sign and cents > 0 else text
-
-
-def day(iso: str) -> str:
-    d = date.fromisoformat(iso)
-    return f"{d:%b} {d.day}, {d.year}"
-
-
-def weekday(iso: str) -> str:
-    d = date.fromisoformat(iso)
-    return f"{d:%a}, {d:%b} {d.day}, {d.year}"
+dollars, day, weekday = words.money, words.day, words.weekday     # written one way for every door
 
 
 def _plain(text: str) -> str:
@@ -113,7 +100,7 @@ def payments_text(found: list[dict], *, read: int, span: dict | None, asked: lis
     if asked:
         lines.append("Searched for: " + "; ".join(asked) + ".")
     lines.append("Payees are named as Money Check's screens name them, not in the bank's own wording, and amounts "
-                 "are in US dollars: − is money out, + is money in.")
+                 "are in US dollars: - is money out, + is money in.")
     if not found:
         lines += ["", "Nothing matches. Categories in this read: " + ", ".join(categories) + "."]
         return "\n".join(lines) + "\n"

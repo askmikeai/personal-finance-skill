@@ -12,21 +12,20 @@ account) is printed with the option that overrides it.
 """
 from __future__ import annotations
 
-import calendar
 import glob
 import hashlib
 import json
 import re
 import shutil
 import tempfile
-from collections import Counter, defaultdict
+from collections import Counter
 from contextlib import closing
 from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
 
-from . import db, importer, parsers, regular, report
-from .regular import LIKELY_MOST, SMALLEST_RISE   # noqa: F401  (finlib/look_page.py takes LIKELY_MOST from here)
+from . import db, importer, parsers, regular, report, words
+from .regular import LIKELY_MOST, SMALLEST_RISE
 from .categorize import CARD_PAYMENT_OUT, CATEGORY_GROUPS, load_user_rules, slug
 from .parsers import RawTxn, UnknownFormat, is_card_repayment
 
@@ -549,9 +548,7 @@ def times(n: int) -> str:
     return {1: "once", 2: "twice"}.get(n, f"{n} times")
 
 
-def _day(iso: str) -> str:
-    d = date.fromisoformat(iso[:10])
-    return f"{d:%b} {d.day}, {d.year}"
+_day = words.day
 
 
 RULES_SHAPE = 'It has to look like this: {"rules": [{"match": "WORDS FROM THE BANK LINE", "name": "Rent", "category": "Rent"}]}'
@@ -726,12 +723,7 @@ def from_synced(database: str | Path, accounts: list[dict], *, today: date | Non
 
 # ---------------------------------------------------------------- plain text
 
-def money(cents: int) -> str:
-    return ("-" if cents < 0 else "") + f"${abs(cents) / 100:,.2f}"
-
-
-def _whole(cents: int) -> str:
-    return ("-" if cents < 0 else "") + f"${abs(cents) / 100:,.0f}"
+money, _whole = words.money, words.whole
 
 
 def _month(month: str) -> str:

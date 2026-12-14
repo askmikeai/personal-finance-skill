@@ -9,6 +9,7 @@ from __future__ import annotations
 import re
 from datetime import date, datetime, timedelta
 
+from . import words
 from .config import balance_warnings
 
 STALE_HOURS = 36      # banks report about once a day; older than this and the balances may be off
@@ -19,21 +20,14 @@ LEVEL = {"critical": "Urgent", "serious": "Important", "warning": "Soon"}
 GROUPS = (("interest", "Lower your interest"), ("spending", "Cut subscriptions and spending"))
 
 
-def money(cents: int, sign: bool = False) -> str:
-    return ("-" if cents < 0 else "+" if sign else "") + f"${abs(cents) / 100:,.2f}"
+money = words.money
 
 
 def _d(s: str) -> date:
     return date.fromisoformat(s[:10])
 
 
-def day(iso: str, today: date) -> str:
-    d = _d(iso)
-    if d == today:
-        return "Today"
-    if d == today + timedelta(days=1):
-        return "Tomorrow"
-    return f"{d:%a}, {d:%b} {d.day}"
+day = words.near_day
 
 
 def on_day(iso: str, today: date) -> str:

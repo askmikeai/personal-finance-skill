@@ -46,8 +46,8 @@ class FindPayments(Case):
             self.assertEqual(section(text, "BY PAYEE"), ["- Trader Joe's: 11 payments, $697.08 out"])
             rows = section(text, "EACH PAYMENT")
             self.assertEqual(len(rows), 11)
-            self.assertTrue(all(" · Trader Joe's · −$" in row for row in rows), rows)
-            self.assertEqual(rows[0], "- Nov 30, 2026 · Trader Joe's · −$79.50 · Bank of America Card · Groceries")
+            self.assertTrue(all(" · Trader Joe's · -$" in row for row in rows), rows)
+            self.assertEqual(rows[0], "- Nov 30, 2026 · Trader Joe's · -$79.50 · Bank of America Card · Groceries")
         self.assertEqual(section(text, "BY MONTH"), ["- Sep 2026: 3 payments, $158.05 out",
                                                      "- Oct 2026: 3 payments, $243.02 out",
                                                      "- Nov 2026: 5 payments, $296.01 out"])
@@ -63,8 +63,8 @@ class FindPayments(Case):
         for row in rows:
             when, _payee, amount, _account, _category = row[2:].split(" · ")
             self.assertRegex(when, r"^Nov ([1-9]|1[0-5]), 2026$")
-            cents = round(float(amount.lstrip("−+$").replace(",", "")) * 100)
-            self.assertTrue(amount.startswith("−") and 2000 <= cents <= 10000, row)
+            cents = round(float(amount.lstrip("-+$").replace(",", "")) * 100)
+            self.assertTrue(amount.startswith("-") and 2000 <= cents <= 10000, row)
         text, _ = self.call("find_payments", {"category": "groceries"})
         self.assertTrue(all(row.endswith(" · Groceries") for row in section(text, "EACH PAYMENT")))
         text, _ = self.call("find_payments", {"types": ["income"]})
@@ -158,7 +158,7 @@ class TryAPayment(Case):
                       "without it, it isn't.", text)
         self.assertIn("- First day below $0: none now; Thu, Dec 10, 2026 with it.", text)
         once, _ = self.call("try_a_payment", {"amount": 4800, "date": "2026-12-10"})
-        low = lambda t: re.search(r"Lowest expected balance: .*? now; (−?\$[\d,.]+)", t).group(1)
+        low = lambda t: re.search(r"Lowest expected balance: .*? now; (-?\$[\d,.]+)", t).group(1)
         self.assertNotEqual(low(once), low(text), "every month costs more than once")
 
     def test_the_money_check_itself_is_not_changed_by_a_try(self):

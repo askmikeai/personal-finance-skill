@@ -11,6 +11,7 @@ from collections import defaultdict
 from datetime import date, timedelta
 from pathlib import Path
 
+from . import words
 from .actions import loan
 from .health import _add_months
 
@@ -19,7 +20,7 @@ PLAN_RATE = 8.0  # the usual "about 8%" average for nonprofit plans; every card 
 
 
 def _money(cents: int, exact: bool = False) -> str:
-    return f"${cents / 100:,.2f}" if exact else f"${cents / 100:,.0f}"
+    return words.money(cents, whole=not exact)
 
 
 def budget(txns: list[dict], today: date, months: int = 3) -> dict:

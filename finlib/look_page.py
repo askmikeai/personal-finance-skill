@@ -8,7 +8,9 @@ from __future__ import annotations
 from datetime import date
 from html import escape
 
-from .look import KIND_WORDS, LIKELY_MOST, _day, _month, money, times
+from . import words
+from .look import KIND_WORDS, _day, _month, money, times
+from .regular import LIKELY_MOST
 
 CSS = """
 .viz-root{color-scheme:light;--page:#f9f9f7;--surface-1:#fcfcfb;--text-primary:#0b0b0b;--text-secondary:#52514e;
@@ -76,8 +78,7 @@ footer p{margin-top:6px}
 """
 
 
-def _whole(cents: int) -> str:
-    return ("-" if cents < 0 else "") + f"${abs(cents) / 100:,.0f}"
+_whole = words.whole
 
 
 def _near(iso: str, made: str) -> str:
