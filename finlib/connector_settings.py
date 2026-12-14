@@ -10,7 +10,10 @@ Kept form (version 1), everything optional:
      "todos":         {id: {"status": done | later, "until": day or null, "title": text, "on": day, "transfer": {...}}},
      "categories":    {merchant key: {"category": text, "name": text}},
      "budgets":       {category: dollars a month},
-     "last_check": day, "saved_on": day}
+     "last_check": day, "previous_check": day, "saved_on": day}
+
+previous_check is the last check before last_check's day, so a second daily_check on the same day still says what
+is new since the check before.
 
 Every choice means what the same choice means on the computer: subscriptions are its recurring_status, to-dos its
 action_status, categories its merchant_rules, budgets its config/budget.json, cards its config/cards.json.
