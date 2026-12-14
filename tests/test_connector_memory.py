@@ -349,7 +349,14 @@ class Computer(unittest.TestCase):
         (self.config / "simplefin_map.json").write_text(json.dumps({"accounts": {
             "ACT-0": {"account": "checking"}, "ACT-2": {"account": "visa"}, "ACT-5": {"account": "skip"}}}))
         self.db = self.root / "finances.db"
-        with db.connect(self.db) as conn:
+        with db.connect(self.db) as conn:      # two payees this computer has payments from; the gym it has none from
+            conn.executemany("INSERT INTO accounts(id, name, institution, type, folder) VALUES(?, ?, 'Made-up Bank', ?, ?)",
+                             [("checking", "Everyday Checking", "bank", "checking"), ("visa", "Made-up Visa", "credit", "visa")])
+            conn.executemany(
+                "INSERT INTO transactions(uid, account_id, date, description, merchant, merchant_key, amount_cents, category, kind) "
+                "VALUES(?, 'visa', '2026-11-20', ?, ?, ?, ?, ?, 'spend')",
+                [("u1", "NETFLIX.COM", "Netflix", "netflix", -1731, "Subscriptions"),
+                 ("u2", "MADE UP MARKET 12", "Made Up Market", "made up market", -4182, "Groceries")])
             conn.commit()
         self.rules = self.config / "rules.json"
         self.saved = {

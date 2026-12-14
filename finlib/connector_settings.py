@@ -36,6 +36,7 @@ STATUSES_SAID = {"keep": "keep", "cancel": "cancel", "cancelled": "canceled", "c
 TODO_SAID = {"done": "done", "later": "later", "undo": "undo"}
 KINDS = ("bank", "credit", "brokerage")
 MOST_NAME = 60
+MOST_LIMIT = 100_000          # dollars a month, as finlib/budget.py takes (MAX_LIMIT); a test holds them equal
 
 
 class Refused(ValueError):
@@ -132,38 +133,33 @@ def apply(conn, config, saved: dict | None, local_of: dict[str, str], today: dat
     database and config, the way the dashboard on a computer saves them."""
     if not saved:
         return
-    from . import budget, db, importer, report
-    stamp = db.now_iso()
+    from . import budget, choices, importer, report
     for key, v in (saved.get("subscriptions") or {}).items():
         here = local_stream(key, local_of)
         if here and v.get("status") in report.STATUSES:
-            conn.execute("INSERT OR REPLACE INTO recurring_status(stream_key, status, note, updated_at) VALUES(?, ?, ?, ?)",
-                         (here, v["status"], None, v.get("on") or stamp))
+            choices.set_subscription(conn, here, v["status"], when=v.get("on"))
     for aid, v in (saved.get("todos") or {}).items():
         here = local(aid, local_of)
-        if not here or v.get("status") not in ("done", "later"):
+        if not here or v.get("status") not in choices.TODO_STATUSES:
             continue
         if v["status"] == "later" and (v.get("until") or "") <= today.isoformat():
             continue                                    # put off until a day that has come
-        info = {"title": str(v.get("title") or "")[:200]}
-        moved = v.get("transfer")
+        moved, info = v.get("transfer"), None
         if isinstance(moved, dict):
             frm, to = local(moved.get("from", ""), local_of), local(moved.get("to", ""), local_of)
             if frm and to:
-                info.update({"type": "transfer", "from": frm, "to": to, "amount_cents": int(moved.get("amount_cents") or 0),
-                             "date": moved.get("date")})
-        conn.execute("INSERT OR REPLACE INTO action_status(id, status, until, data, updated_at) VALUES(?, ?, ?, ?, ?)",
-                     (here, v["status"], v.get("until"), json.dumps(info), stamp))
+                info = choices.transfer_info(frm, to, moved.get("amount_cents") or 0, moved.get("date"))
+        choices.set_todo(conn, here, v["status"], title=v.get("title") or "", until=v.get("until"), transfer=info)
     fixes = saved.get("categories") or {}
     for key, v in fixes.items():
-        conn.execute("INSERT OR REPLACE INTO merchant_rules(merchant_key, category, updated_at) VALUES(?, ?, ?)",
-                     (key, v["category"], stamp))
+        choices.set_category(conn, key, v["category"])
     if fixes:
         importer.recategorize(conn, rules_path)
     conn.commit()
-    limits = {c: v for c, v in (saved.get("budgets") or {}).items() if c in budget.flexible_categories()}
+    limits = {c: v for c, v in (saved.get("budgets") or {}).items() if c in budget.flexible_categories()
+              and isinstance(v, (int, float)) and not isinstance(v, bool) and 0 <= v <= budget.MAX_LIMIT}
     if limits:
-        budget.save_limits(config, limits, set(budget.flexible_categories()))
+        choices.set_budget(config, limits)
 
 
 # ---------- a request to save, checked against what one read holds
@@ -315,8 +311,8 @@ def change(saved: dict, request: dict, ctx: dict, today: date) -> list[str]:
             limits.pop(category, None)
             said.append(f"No limit for {category}.")
             continue
-        if isinstance(dollars, bool) or not isinstance(dollars, (int, float)) or not 0 <= dollars <= 1_000_000:
-            raise Refused("A budget limit is dollars a month, from 0 to 1,000,000, or null to stop tracking it.")
+        if isinstance(dollars, bool) or not isinstance(dollars, (int, float)) or not 0 <= dollars <= MOST_LIMIT:
+            raise Refused(f"A budget limit is dollars a month, from 0 to {MOST_LIMIT:,}, or null to stop tracking it.")
         limits[category] = round(float(dollars), 2)
         said.append(f"{category}: a limit of ${limits[category]:,.2f} a month.")
     new["accounts"] = {sf: a for sf, a in new.get("accounts", {}).items() if a}

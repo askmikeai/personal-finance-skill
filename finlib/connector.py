@@ -58,7 +58,7 @@ from html import escape
 from pathlib import Path
 from secrets import token_bytes
 
-from . import (accounts_setup, ai_summary, brief, budget, categorize, connector_answers, connector_settings, db, locked_box, look,
+from . import (accounts_setup, ai_summary, brief, budget, categorize, choices, connector_answers, connector_settings, db, locked_box, look,
                report, screens_page, simplefin)
 from .simplefin import SimpleFinError
 
@@ -180,8 +180,7 @@ PEOPLE_INPUT = {"type": "boolean",
                 "description": ("Include the names of people paid or paying through Zelle, Venmo, Cash App or Apple "
                                 "Cash. Default false: they are written as \"a person\". Someone paid another way, such "
                                 "as by check or PayPal, is named either way.")}
-CARD_FIELDS = ("due_date", "minimum", "credit_limit", "apr", "autopay", "pay_from")
-AUTOPAY_WORDS = ("none", "minimum", "full balance")
+CARD_FIELDS, AUTOPAY_WORDS = choices.CARD_FIELDS, choices.AUTOPAY_WORDS
 CARDS_INPUT = {
     "type": "object",
     "description": ("What the person said about their credit cards, by each card's name in the ACCOUNTS list. Banks "
@@ -713,27 +712,20 @@ def _listed(root: Path, ask) -> tuple[list[dict], dict, dict[str, str]]:
     return rows, state, names
 
 
-def _named(names: dict[str, str], asked, what: str, also: dict[str, str] | None = None) -> dict[str, str]:
-    """{SimpleFIN's id: what was asked for it}, from {an account's name here: what was asked}. also: {a name an
-    account had before its nickname: its id}, which still finds it. Raises Problem for a name no account has:
-    leaving the wrong account in is worse than answering nothing."""
-    def plain(name) -> str:     # no case, no extra spaces, and no "\ufffd" from a name written before those were taken out
-        return " ".join(str(name).replace("\ufffd", "").lower().split())
-    by_name: dict[str, list[str]] = {}
-    for ident, name in names.items():
-        by_name.setdefault(plain(name), []).append(ident)
-    for name, ident in (also or {}).items():
-        if ident in names:
-            by_name.setdefault(plain(name), []).append(ident)
-    out = {}
-    for name, value in asked.items():
-        found = by_name.get(plain(name))
-        if not found:
-            raise Problem(f"No account is called \"{str(name)[:80]}\", so nothing was read. To {what}, use a name "
-                          "exactly as it is written here: " + "; ".join(sorted(names.values())) + ".")
-        for ident in found:
-            out[ident] = value
-    return out
+def _refusing(check):
+    """One of finlib/choices.py's checks, answering with a Problem: what Claude is told in place of an answer."""
+    def checked(*args, **more):
+        try:
+            return check(*args, **more)
+        except choices.Refused as exc:
+            raise Problem(str(exc)) from None
+    return checked
+
+
+_named = _refusing(choices.named)             # {SimpleFIN's id: what was asked for it}, from accounts by name
+_when = _refusing(choices.when)               # a day written YYYY-MM-DD
+_amount = _refusing(choices.amount)           # a number from 0 to the most allowed
+_card_terms = _refusing(choices.card_terms)   # the cards.json fields for each card, from the cards input
 
 
 def _accounts_text(rows: list[dict], state: dict, names: dict[str, str], today: date, said: list[str],
@@ -786,76 +778,6 @@ def accounts(access: str, *, today: date | None = None, fetcher=None, until: flo
 
 SCREENS_NOTE = ("Banks don't send card due dates, minimums, limits, interest rates or autopay through SimpleFIN. Tell "
                 "Claude what they are and Money Check uses them, and remembers them when you ask it to.")
-
-
-def _when(value, what: str) -> date:
-    """A day written YYYY-MM-DD, or Problem."""
-    try:
-        if isinstance(value, str) and len(value.strip()) == 10:
-            return date.fromisoformat(value.strip())
-    except ValueError:
-        pass
-    raise Problem(f"{what} must be a day written YYYY-MM-DD, such as 2026-12-18.")
-
-
-def _amount(value, what: str, most: float) -> float:
-    """A number from 0 to most, or Problem."""
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 <= value <= most:
-        raise Problem(f"{what} must be a number from 0 to {most:,.0f}.")
-    return round(float(value), 2)
-
-
-def _card_terms(credit: dict[str, str], bank: dict[str, str], given, also: dict[str, str] | None = None) -> dict[str, dict]:
-    """{account id: the cards.json fields for it} from the cards input: what the person said about each card, by its
-    name. credit, bank: the cards' and bank accounts' names by their ids. Raises Problem for anything that cannot be
-    used as it was given, so that a mistyped date never quietly leaves a card out."""
-    if given is None:
-        return {}
-    if not isinstance(given, dict) or len(given) > 50:
-        raise Problem("cards must give each card's details by its name: {card name: {due_date, minimum, credit_limit, "
-                      "apr, autopay, pay_from}}.")
-    out = {}
-    for ident, said in _named(credit, given, "give a card's details", also).items():
-        name = credit[ident]
-        if not isinstance(said, dict) or not said or set(said) - set(CARD_FIELDS):
-            raise Problem(f"The details for {name} can be: " + ", ".join(CARD_FIELDS) + ".")
-        terms: dict = {"terms_unknown": False}
-        if "due_date" in said:
-            terms["due_date"] = _when(said["due_date"], f"{name}'s due_date").isoformat()
-        for key, field, most in (("minimum", "minimum_due", 1e6), ("credit_limit", "credit_line", 1e7), ("apr", "purchase_apr", 100)):
-            if key in said:
-                terms[field] = _amount(said[key], f"{name}'s {key}", most)
-        auto = said.get("autopay")
-        word = auto.strip().lower() if isinstance(auto, str) else None
-        if auto is None:
-            terms["autopay_unknown"] = True           # not "no autopay": nobody said
-        elif word == "none":
-            terms["autopay_amount"] = None
-        elif word == "minimum":
-            if "minimum_due" not in terms:
-                raise Problem(f"Autopay pays the minimum on {name}: give its minimum too.")
-            terms["autopay_amount"] = terms["minimum_due"]
-        elif word == "full balance":
-            terms["autopay_full"] = True              # what it owes, once the sync has filled that in (_whole_balances)
-        elif isinstance(auto, str):
-            raise Problem(f"{name}'s autopay must be an amount in dollars, or one of: " + ", ".join(AUTOPAY_WORDS) + ".")
-        else:
-            terms["autopay_amount"] = _amount(auto, f"{name}'s autopay", 1e6) or None
-        pays = terms.get("autopay_amount") or terms.get("autopay_full") or terms.get("minimum_due")
-        if pays and "due_date" not in terms:
-            raise Problem(f"Give {name}'s due_date too: its payment is put on the calendar on that day.")
-        if terms.get("autopay_amount") or terms.get("autopay_full"):
-            terms["autopay_date"] = terms["due_date"]
-        if "pay_from" in said:
-            if not isinstance(said["pay_from"], str):
-                raise Problem(f"{name}'s pay_from must be a bank account's name.")
-            terms["pay_from"] = next(iter(_named(bank, {said["pay_from"]: True}, f"pay {name} from", also)))
-        elif pays and len(bank) == 1:
-            terms["pay_from"] = next(iter(bank))
-        elif pays:
-            raise Problem(f"Say which bank account pays {name} (pay_from), by its name: " + "; ".join(sorted(bank.values())) + ".")
-        out[ident] = terms
-    return out
 
 
 def _card_entries(config: Path, terms: dict[str, dict] | None = None) -> None:
