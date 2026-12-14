@@ -24,7 +24,7 @@ A dashboard in your web browser with six pages and a Settings button.
 - **Calendar**: the next 7 days, your projected bank balance day by day for about two months, and a month view. Days where an account would go below zero are outlined.
 - **Budget**: each pay period in full, with a box to try a daily spending limit. Monthly limits you set for each spending category, and what is left this month. Your income sorted the Cashflow Quadrant way: E (employee), S (self-employed), B (business owner), I (investor).
 - **Money health**: how much you spend against what comes in, each card with its rate and payoff time, interest by month, a what-if calculator for consolidating debt, and fees and habits that add up.
-- **Subscriptions**: every recurring charge it finds, as cards or as a table: what it costs and how often, which account pays, when it charges next, and how to cancel it. You mark each one Keep or Cancel.
+- **Subscriptions**: every recurring charge it finds, as cards or as a table: what it costs and how often, which account pays, when it charges next, and how to cancel it. You mark each one Keep or Cancel. A restaurant or grocery store you go to on a schedule is a habit, not a subscription: those are listed apart and are in no total. The count is the same one `fin.py look`, `fin.py recurring` and the Money Check connector give.
 - **Spending**: by month, category, merchant and account, with a searchable list of transactions where you can fix a category.
 - **Settings**: the bank connection, your balances, and where your data lives.
 
