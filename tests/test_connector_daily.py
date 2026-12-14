@@ -3,6 +3,7 @@ money-check skill reads) answered through the connector, with its verdict worked
 bank only (tests/phone_bank.py)."""
 from __future__ import annotations
 
+import json
 import sys
 import unittest
 from datetime import date, datetime, timedelta
@@ -13,7 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import phone_bank  # noqa: E402
 from finlib import brief, connector  # noqa: E402
-from test_connector import DIGITS, KEY_WRITTEN, Case  # noqa: E402
+from test_connector import DIGITS, KEY_WRITTEN, Case, unpacked  # noqa: E402
 from test_connector_answers import section  # noqa: E402
 from test_connector_memory import NEEDS, Memory  # noqa: E402
 
@@ -47,6 +48,16 @@ class DailyCheck(Case):
         for secret in KEY_WRITTEN:
             self.assertNotIn(secret, text)
         self.assertNotIn("/reports/", text, "a computer's own files are not offered as buttons")
+
+    def test_an_investment_accounts_number_is_not_sent(self):
+        bank = self.bank(rename={"Fidelity Brokerage": "Fidelity Brokerage (9876)"})
+        text, wrong = self.call("daily_check", fetcher=bank)
+        self.assertFalse(wrong, text)
+        self.assertIn("Fidelity Brokerage: $6,140.00, of which $310.00 is cash", text)
+        status, _head, out = self.rpc({"jsonrpc": "2.0", "id": 7, "method": "tools/call",
+                                       "params": {"name": "check_my_money", "arguments": {}}}, fetcher=bank)
+        self.assertNotIn("9876", json.dumps(unpacked(out["result"])), "nor on the screens")
+        self.assertNotIn("9876", out["result"]["content"][0]["text"])
 
     def test_a_fee_is_spotted_from_the_banks_words_which_are_not_sent(self):
         bank = self.with_charges([(1, -35.00, "OVERDRAFT FEE FOR ITEM REF 99881234")])

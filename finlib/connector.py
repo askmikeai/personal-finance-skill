@@ -893,6 +893,13 @@ def _screens(conn, config: Path, today: date, people: bool = False) -> dict:
     if health:
         health["first_name"] = ""
         health["screens_note"] = SCREENS_NOTE
+        # an investment account comes with the name SimpleFIN gave it, which can end in its number: "Brokerage (5827)"
+        for v in (health.get("bank") or {}).get("invested") or []:
+            if v.get("name"):
+                v["name"] = ai_summary.plain_account(v["name"])
+        for v in ((health.get("balances") or {}).get("invested") or {}).values():
+            if isinstance(v, dict) and v.get("name"):
+                v["name"] = ai_summary.plain_account(v["name"])
     data["screens"] = {"made": today.isoformat()}
     return _private(data, people)
 

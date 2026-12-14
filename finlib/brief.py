@@ -172,7 +172,7 @@ def render(data: dict, sync: dict, new: list[dict], seen_at: str | None, today: 
 
     for v in b.get("invested") or []:
         cash = f", of which {money(v['cash_cents'])} is cash" if v.get("cash_cents") is not None else ""
-        out += ["", f"{label(v['id'])}{' (' + v['name'] + ')' if v.get('name') else ''}: {money(v['balance_cents'])}{cash}",
+        out += ["", f"{label(v['id'])}{' (' + v['name'] + ')' if v.get('name') and v['name'] != label(v['id']) else ''}: {money(v['balance_cents'])}{cash}",
                 "  Investments, not a bank account: NOT part of the totals above or of Available to spend. Nothing is scheduled from it."]
 
     # ---- available to spend, by pay period
