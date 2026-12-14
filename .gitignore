@@ -20,3 +20,4 @@ node_modules/
 
 # A local Python environment for the connector server's one package (cryptography)
 .venv/
+money-check-saved-choices.json

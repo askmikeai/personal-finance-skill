@@ -69,6 +69,9 @@ ROOT = "/simplefin"                     # where SimpleFIN's bridge answers on th
 CLAIMS = ROOT + "/claim/"               # where a setup token is traded there
 PROTOCOLS = ("2025-11-25", "2025-06-18", "2025-03-26")     # MCP versions this server speaks, newest first
 MAX_BODY = 20_000                       # bytes in one request: Claude's are a few hundred
+MAX_UPLOAD = 64 * 1024                  # bytes in a file of saved choices sent to the setup page: what one record holds
+MAX_UPLOAD_BODY = MAX_UPLOAD + 8_000    # that file inside its form, with the key beside it
+UPLOAD_PATH = "/settings/upload"        # the one address that takes more than MAX_BODY
 MAX_BATCH = 8                           # messages in one request, for a client that sends several at once
 MAX_ANSWER = 10_000_000                 # bytes read from one answer of SimpleFIN's
 MAX_TEXT = 60_000                       # characters in one answer to Claude, which takes about 150,000
@@ -1733,7 +1736,16 @@ def _saved_box() -> str:
             '<p><label><input type="checkbox" name="sure" value="yes"> Delete everything Money Check keeps for this key'
             '</label> <button class="btn quiet" type="submit" formaction="/settings/forget">Delete</button></p></form>'
             '<p class="muted small">On a computer, <code>python3 fin.py settings-import FILE</code> puts the downloaded '
-            "file into the dashboard. Asking Claude to “forget my saved choices” deletes them too.</p></section>")
+            "file into the dashboard. Asking Claude to “forget my saved choices” deletes them too.</p>"
+            f'<form method="post" action="{UPLOAD_PATH}" enctype="multipart/form-data" autocomplete="off">'
+            "<h2>Bring choices from a computer</h2>"
+            "<p>A file made by <code>python3 fin.py settings-export</code>, or one downloaded here before. The newer "
+            "choice wins. It costs one of SimpleFIN's requests, to see that the key is yours.</p>"
+            '<label for="upkey">Your key</label>'
+            '<input id="upkey" name="key" type="password" required spellcheck="false" autocapitalize="off" autocorrect="off">'
+            '<label for="upfile">The file</label>'
+            '<input id="upfile" name="file" type="file" required accept=".json,application/json">'
+            '<button class="btn" type="submit">Upload my saved choices</button></form></section>')
 
 
 def _settings(build: dict, body: bytes, action: str) -> tuple[int, dict, bytes]:
@@ -1767,6 +1779,84 @@ def _settings(build: dict, body: bytes, action: str) -> tuple[int, dict, bytes]:
                  "Content-Disposition": 'attachment; filename="money-check-saved-choices.json"',
                  "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'", "Referrer-Policy": "no-referrer",
                  "X-Content-Type-Options": "nosniff"}, out
+
+
+def _form(headers: dict, body: bytes) -> dict[str, bytes]:
+    """The fields of a form sent as multipart/form-data, each one's bytes by its name. Nothing is written to disk."""
+    from email.parser import BytesParser
+    from email.policy import HTTP
+    kind = headers.get("content-type", "")
+    if not kind.lower().startswith("multipart/form-data") or "\n" in kind or "\r" in kind:
+        return {}
+    try:
+        message = BytesParser(policy=HTTP).parsebytes(b"Content-Type: " + kind.encode("latin-1") + b"\r\n\r\n" + body)
+    except Exception:
+        return {}
+    out: dict[str, bytes] = {}
+    if not message.is_multipart():
+        return out
+    for part in list(message.iter_parts())[:5]:
+        name = part.get_param("name", header="content-disposition")
+        found = part.get_payload(decode=True)
+        if isinstance(name, str) and isinstance(found, bytes) and name not in out:
+            out[name] = found
+    return out
+
+
+def _upload(build: dict, headers: dict, body: bytes, fetcher, today: date | None) -> tuple[int, dict, bytes]:
+    """Put a file of saved choices (fin.py settings-export, or this page's own download) into what is kept for the
+    key pasted beside it. The file is checked whole before anything is saved (connector_settings.checked), and the
+    key is tried at SimpleFIN first: a made-up key never gets a record."""
+    if BOX is None:
+        return _home(build, NO_SAVING_PAGE)
+    today = today or date.today()
+    form = _form(headers, body)
+    try:
+        access = access_from("".join(form.get("key", b"").decode("utf-8").split()))
+    except (ValueError, UnicodeDecodeError):
+        return _home(build, "That is not a Money Check key. Paste the key you gave Claude, the one this page showed you.")
+    raw = form.get("file", b"")
+    if not raw:
+        return _home(build, "Choose the file first, then tap Upload. Nothing was saved.")
+    if len(raw) > MAX_UPLOAD:
+        return _home(build, f"That file is more than Money Check keeps for one person ({MAX_UPLOAD // 1024} KB). Nothing was saved.", 413)
+    try:
+        def no_constant(_value):
+            raise ValueError
+        sent = json.loads(raw.decode("utf-8"), parse_constant=no_constant)
+        if not isinstance(sent, dict) or set(sent) - {"money_check_settings", "made", "saved"} or sent.get("money_check_settings") != 1:
+            raise connector_settings.Refused(connector_settings.NOT_OURS)
+        new = connector_settings.checked(sent.get("saved"), set(categorize.CATEGORY_GROUPS), set(budget.flexible_categories()))
+    except (ValueError, UnicodeDecodeError, RecursionError):
+        return _home(build, connector_settings.NOT_OURS, 400)
+    root = Path(tempfile.mkdtemp(prefix="money-check-"))
+    try:                                      # one request, no transactions: is this a key SimpleFIN knows?
+        _rows, _state, names = _listed(root, _asking(access, fetcher, _now() + BUDGET))
+    except (Problem, SimpleFinError) as exc:
+        why = str(exc)
+        if any(piece in why for piece in _secrets(access)):
+            why = UNREACHED
+        return _home(build, f"{_visible(why)[:600]} Nothing was saved.")
+    except Exception:
+        return _home(build, "SimpleFIN could not be asked about this key just now. Nothing was saved.")
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+    try:
+        kept = BOX.read(access) or connector_settings.empty()
+        taken, left = connector_settings.merge(kept, new, today)
+        if taken:
+            BOX.write(access, kept)
+    except locked_box.Unavailable as exc:
+        return _home(build, f"{exc} Try again in a minute.")
+    except ValueError as exc:
+        return _home(build, f"{exc} Nothing was saved.", 413)
+    waiting = len(connector_settings.accounts_named(new) - set(names))
+    return _home(build, (f"Saved {taken} choice{'s' if taken != 1 else ''} from the file." if taken
+                         else "Nothing in the file was new, so nothing was changed.")
+                 + (f" {left} {'were' if left != 1 else 'was'} left as Money Check has {'them' if left != 1 else 'it'}: "
+                    "the choice kept here is newer." if left else "")
+                 + (f" The file names {waiting} account{'s' if waiting != 1 else ''} SimpleFIN does not list for this "
+                    "key; choices about them are kept and wait." if waiting and taken else ""))
 
 
 def install_link(address: str) -> str:
@@ -1876,7 +1966,7 @@ def respond(method: str, path: str, headers: dict, body: bytes = b"", *, build: 
     method = (method or "").upper()
     path = (path or "/").split("?", 1)[0].rstrip("/") or "/"
     _sweep()
-    if len(body or b"") > MAX_BODY:
+    if len(body or b"") > (MAX_UPLOAD_BODY if path == UPLOAD_PATH and method == "POST" else MAX_BODY):
         return _json(413, _refusal(None, -32600, "Request too large"))
     try:
         if path == "/mcp":
@@ -1897,6 +1987,10 @@ def respond(method: str, path: str, headers: dict, body: bytes = b"", *, build: 
             if not _from_this_page(headers):
                 return _home(build, "That was sent from another website, so it was not read.", 403)
             return _settings(build, body or b"", path.rsplit("/", 1)[1])
+        if path == UPLOAD_PATH and method == "POST":
+            if not _from_this_page(headers):
+                return _home(build, "That was sent from another website, so it was not read.", 403)
+            return _upload(build, headers, body or b"", fetcher, today)
         if path.startswith("/settings"):
             return 303, {"Location": "/", "Cache-Control": "no-store"}, b""
         return _page("<h1>Nothing is here</h1><p><a href=\"/\">Money Check for Claude</a></p>", 404)
@@ -1912,8 +2006,11 @@ def app(environ, start_response, build: dict | None = None):
     MONEY_CHECK_RUNS, MONEY_CHECK_REPO, MONEY_CHECK_COMMIT, MONEY_CHECK_ADDRESS."""
     import os
     headers = {key[5:].replace("_", "-").lower(): value for key, value in environ.items() if key.startswith("HTTP_")}
+    if environ.get("CONTENT_TYPE"):
+        headers["content-type"] = environ["CONTENT_TYPE"]
     try:
-        length = min(int(environ.get("CONTENT_LENGTH") or 0), MAX_BODY + 1)
+        most = MAX_UPLOAD_BODY if (environ.get("PATH_INFO") or "").rstrip("/") == UPLOAD_PATH else MAX_BODY
+        length = min(int(environ.get("CONTENT_LENGTH") or 0), most + 1)
     except ValueError:
         length = 0
     body = environ["wsgi.input"].read(length) if length > 0 else b""
