@@ -58,6 +58,7 @@ Already traded your token somewhere else, such as on the [phone page](phone-page
 
 ## What Claude can do with it
 
+- **"Do I need to do anything today?"** (also "what's due?", "how much can I spend?", "will I overdraft?") runs the daily check: the same briefing and sums as the computer's `fin.py brief`, from one read, led by a verdict by the money-check skill's rules: a to-do dated today or tomorrow, a bank account going below $0 within three days, a card past due, a late fee, overdraft fee or returned payment among what is new, or old bank data or a bank asking you to sign in again. When nothing needs you, it says so and names the next deadline. Then each bank account with what comes out before payday, available to spend by pay period, everyday spending against the 14 days before, budget limits, cards, to-dos, card charges in the next 7 days and what is new since your last check. Where saving is set up it notes the day of the check; "just peek" leaves that alone.
 - **"Check my money"** reads about the last 86 days and gives Claude each account, what is worth a second look, subscriptions and how to cancel them, bills, fees and interest, and spending by month, category and payee.
 - **"List my accounts"** names the accounts SimpleFIN has for you, with a guess at what each one is. No transactions are read.
 - **"What did I spend at Trader Joe's last month?"** Claude searches your payments by words, category, account, dates and amount, and gets each match (its date, the payee as the screens name it, the amount, the account's name and the category) with totals by payee, category and month. At most 200 are listed at a time; the totals count all of them.
@@ -74,7 +75,7 @@ Limits:
 - A copy that many people use at once holds itself back, so that a flood of requests to it cannot become a flood at SimpleFIN. It reads one person's accounts per request, sends SimpleFIN at most 180 requests a minute for everyone together, and stops asking for a minute when SimpleFIN has turned away 20 logins or tokens in a minute. Then Claude is told to try again in a minute or two, and a setup token is not used. For this it keeps the times of its last requests, and nothing else.
 - One money check may take up to two and a half minutes of waiting for SimpleFIN before the connector gives up and says so. It is usually a few seconds.
 - Only US dollar accounts are read.
-- Card due dates, minimums, credit limits and interest rates come only from what you tell Claude, as above. The daily check by itself is on the computer version.
+- Card due dates, minimums, credit limits and interest rates come only from what you tell Claude, as above. The daily check runs only when you ask: the scheduled morning run and its phone notification are on the computer version.
 - Saving needs the copy you use to have it set up (a database and a secret of its own, below). Without it, Claude says nothing was saved, and choices stay with the computer version.
 - Dates are the server's, which may be a few hours ahead of yours.
 - It is information, not financial advice.

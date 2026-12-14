@@ -181,7 +181,7 @@ class Handshake(Case):
         for name, tool in tools.items():
             self.assertEqual(tool["inputSchema"]["type"], "object")
             self.assertIs(tool["inputSchema"]["additionalProperties"], False)
-            reads = name in ("check_my_money", "find_payments", "list_my_accounts", "try_a_payment")
+            reads = name in ("check_my_money", "daily_check", "find_payments", "list_my_accounts", "try_a_payment")
             self.assertEqual(tool["annotations"]["readOnlyHint"], reads, name)
             self.assertEqual(tool["annotations"]["destructiveHint"], name == "forget_me", "only forget_me deletes")
             if reads:

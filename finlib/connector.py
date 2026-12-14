@@ -309,7 +309,8 @@ TOOLS = [
             "bank asking to sign in again), then each bank account with what comes out before the next paycheck and "
             "anything SHORT, available to spend by pay period, everyday spending against the 14 days before, budget "
             "limits, cards past due or over the limit, the to-do list, card charges in the next 7 days, and what is "
-            "new since the last check. Read-only. " + READ_COST),
+            "new since the last check. Read-only: where choices are saved it notes the day of this check, unless peek, "
+            "so the next one knows what is new. " + READ_COST),
         "inputSchema": {
             "type": "object",
             "properties": {
