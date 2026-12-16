@@ -16,9 +16,9 @@ from unittest import mock
 sys.path[:0] = [str(Path(__file__).resolve().parent), str(Path(__file__).resolve().parents[1])]
 
 import phone_bank  # noqa: E402
-from finlib import connector, connector_settings, db, locked_box, settings_import  # noqa: E402
+from finlib import connector, connector_settings, db, locked_box, screens_page, settings_import  # noqa: E402
 from test_connector import KEY, KEY_WRITTEN, SHOWN, Case, unpacked  # noqa: E402
-from test_connector_answers import OTHER_KEY  # noqa: E402
+from test_connector_answers import OTHER_KEY, section  # noqa: E402
 
 try:
     import cryptography  # noqa: F401
@@ -57,7 +57,7 @@ class NotSetUp(Case):
             self.assertIn("not set up on this copy", text)
             text, wrong = self.call("forget_me")
             self.assertFalse(wrong)
-            self.assertIn("kept nothing", text)
+            self.assertIn("saved nothing", text)
             text, wrong = self.call("check_my_money")
             self.assertFalse(wrong)
             self.assertNotIn("SAVED CHOICES", text)
@@ -73,7 +73,7 @@ class Tools(Case):
         self.assertEqual(tools["save_from_screens"]["_meta"]["ui"]["visibility"], ["app"], "the screens' own, not Claude's")
         self.assertTrue(tools["forget_me"]["annotations"]["destructiveHint"])
         self.assertFalse(tools["save_my_settings"]["annotations"]["readOnlyHint"])
-        self.assertIn("never balances or payments", tools["save_my_settings"]["description"])
+        self.assertIn("never the balances or the list of transactions", tools["save_my_settings"]["description"])
 
 
 @NEEDS
@@ -87,7 +87,7 @@ class Saving(Memory):
                                                "pay_from": "Wells Fargo Checking"}}})
         self.assertFalse(wrong, text)
         self.assertIn("SAVED by Money Check", text)
-        self.assertIn("never balances or payments", text)
+        self.assertIn("the balances and the list of transactions are never part of the saved choices", text)
         kept = self.saved()
         self.assertEqual(sorted(kept), ["accounts", "budgets", "cards", "categories", "saved_on", "subscriptions", "v"])
         self.assertEqual(kept["budgets"], {"Groceries": 300.0})
@@ -221,6 +221,7 @@ class Saving(Memory):
         text, wrong = self.call("forget_me")
         self.assertFalse(wrong)
         self.assertIn("deleted", text)
+        self.assertIn(connector.HELD_STILL, text, "and it says what it does not delete: a read still in memory")
         self.assertEqual(self.store.records, {})
         self.assertNotIn("SAVED CHOICES", self.call("check_my_money")[0])
         self.assertEqual(self.store.records, {}, "a check makes no record of its own")
@@ -245,14 +246,24 @@ class Saving(Memory):
         self.call("save_my_settings", {"budgets": {"Groceries": 300}})
 
         def down(*args):
-            raise locked_box.Unavailable("The database for saved choices did not answer. Nothing was saved or read.")
+            raise locked_box.Unavailable("The database for saved choices did not answer.")
         with mock.patch.object(self.store, "get", down), mock.patch.object(self.store, "put", down):
             text, wrong = self.call("check_my_money")
             self.assertFalse(wrong)
-            self.assertIn("Saved choices could not be read just now", text)
+            self.assertIn("Saved choices could not be read just now, so this answer does not use them, and an account "
+                          "saved as left out is in it like any other: The database for saved choices did not answer.", text)
             text, wrong = self.call("save_my_settings", {"budgets": {"Dining": 50}})
             self.assertTrue(wrong)
-            self.assertIn("did not answer", text)
+            self.assertIn("The database for saved choices did not answer. Nothing was saved.", text)
+        with mock.patch.object(self.store, "put", down):
+            text, wrong = self.call("save_my_settings", {"budgets": {"Dining": 50}})
+            self.assertTrue(wrong)
+            self.assertIn("did not answer. It may not have been saved: a money check lists what is saved.", text)
+        with mock.patch.object(self.store, "drop", down):
+            text, wrong = self.call("forget_me")
+            self.assertTrue(wrong)
+            self.assertIn("did not answer. It may not have been deleted. Try again in a minute.", text)
+        self.assertIsNotNone(self.saved(), "and what was saved is still there")
 
 
 @NEEDS
@@ -309,10 +320,11 @@ class SetupPage(Memory):
 
     def test_download_and_delete_with_the_key(self):
         page = self.send("GET", "/")[2].decode()
-        self.assertIn("Money Check keeps only your choices, locked with your own key. It never keeps your balances or payments.", page)
+        self.assertIn("the days of your last two money checks, locked with your own key. Your balances and your list of "
+                      "transactions are never part of your saved choices.", page)
         self.assertIn('action="/settings/download"', page)
         status, head, out = self.post("/settings/download", f"key={SHOWN}")
-        self.assertIn("keeps nothing for this key yet", out.decode())
+        self.assertIn("has saved nothing for this key yet", out.decode())
         self.call("save_my_settings", {"budgets": {"Groceries": 300}})
         status, head, out = self.post("/settings/download", f"key={SHOWN}")
         self.assertEqual((status, head["Content-Type"]), (200, "application/json; charset=utf-8"))
@@ -322,7 +334,10 @@ class SetupPage(Memory):
         self.assertEqual((sent["money_check_settings"], sent["saved"]["budgets"]), (1, {"Groceries": 300.0}))
         self.assertIn("Tick the box", self.post("/settings/forget", f"key={SHOWN}")[2].decode())
         self.assertIsNotNone(self.saved())
-        self.assertIn("Deleted everything", self.post("/settings/forget", f"key={SHOWN}&sure=yes")[2].decode())
+        said = self.post("/settings/forget", f"key={SHOWN}&sure=yes")[2].decode()
+        self.assertIn("Deleted everything Money Check saved for this key.", said)
+        self.assertIn("Deleting does not reach a read of your banks still in Money Check", said,
+                      "and it says what Delete does not reach: a read still in memory")
         self.assertIsNone(self.saved())
 
     def test_refused_from_another_site_or_without_a_key(self):
@@ -333,6 +348,88 @@ class SetupPage(Memory):
         for body in ("key=", "key=not-a-key", f"key={phone_bank.TOKEN}"):
             self.assertIn("not a Money Check key", self.post("/settings/download", body)[2].decode())
         self.assertEqual(self.send("GET", "/settings/download")[0], 303)
+
+
+class SaysOnlyWhatIsSo(Case):
+    """What Money Check said until December 15, 2026 that its code did not do. None of it may come back in anything a
+    person or Claude is shown: the setup page, the instructions, the tools, the answers and the screens."""
+
+    NOT_SO = ("never written to a disk", "never written anywhere", "writes none of it down", "then lets it go",
+              "works only at SimpleFIN", "Works on the free Claude plan", "run your own copy", "keeps only",
+              "never keeps your balances", "never balances or payments", "kept no balances", "kept in memory for up to",
+              "keeps each read in its memory", "held only in its memory", "unused for 13 months",
+              "Account numbers are never included", "every account number and", "keeps nothing", "kept nothing",
+              "keeps for this key", "never stored", "doesn't store your balances", "the days you made them",
+              "so nothing was read", "can only read:", "can only read.", "It is read-only: it cannot",
+              "the token is used up", "When this answer comes with", "Choices tapped there are saved",
+              "right now, so nothing was sent", "Nothing was changed", "within 10 minutes of another Money Check call",
+              "Read-only: where", "the choices save_my_settings saved", "puts the downloaded file",
+              "Account numbers are left out. ", "had saved nothing for this key",
+              "do not conclude that nothing needs attention", "sees the money check as screens",
+              "the money check's rules", "a VERDICT by its rules", "the way the computer's daily money check does")
+
+    def post(self, path, body):
+        return self.send("POST", path, {"host": "money.example", "sec-fetch-site": "same-origin"}, body.encode("utf-8"))
+
+    def shown(self) -> str:
+        init = self.rpc({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {
+            "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "Anthropic", "version": "1.0.0"}}},
+            key="")[2]["result"]["instructions"]
+        tools = self.rpc({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})[2]["result"]["tools"]
+        return "\n".join([screens_page.FOOTER, self.send("GET", "/")[2].decode(), init,
+                          *(t["description"] for t in tools), self.call("check_my_money")[0],
+                          self.call("daily_check")[0], self.call("list_my_accounts")[0],
+                          self.call("find_payments", {"account": "Wolf Bank"})[0],
+                          self.call("forget_me")[0], self.call("forget_me")[0],
+                          self.post("/settings/forget", f"key={SHOWN}&sure=yes")[2].decode(),
+                          self.post("/settings/download", f"key={SHOWN}")[2].decode(),
+                          *(getattr(connector, name) for name in ("BROKEN", "ELSEWHERE", "MOVED", "UNREACHED", "BUSY",
+                                                                  "SLOW", "NOT_OUR_TOKEN"))])
+
+    def test_without_saving(self):
+        with mock.patch.object(connector, "BOX", None):
+            said = self.shown()
+            page = self.send("GET", "/")[2].decode()
+        for words in self.NOT_SO:
+            self.assertNotIn(words, said)
+        self.assertIn("Made for the free Claude plan. Not yet tried on a free account.", said)
+        self.assertIn("sits in a temporary working folder on the server, which is deleted before the answer goes out", said)
+        self.assertIn("then drops it at its next read or when its server stops", said)
+        self.assertIn(connector.NO_SAVING_PAGE, said)
+        self.assertNotIn("saved choices", page.split("Who you are trusting")[1], "no saving, so no word of saved choices")
+
+    @NEEDS
+    def test_with_saving(self):
+        with mock.patch.object(connector, "BOX", locked_box.Box(locked_box.Kept(), SECRET)):
+            saved = self.call("save_my_settings", {"budgets": {"Groceries": 300}})[0]
+            said = saved + self.shown()
+        for words in self.NOT_SO:
+            self.assertNotIn(words, said)
+        self.assertIn("They delete themselves 13 months after your last save or money check (a check that only peeks "
+                      "doesn't count).", said)
+        self.assertIn(connector.HELD_STILL, said)
+        self.assertIn("Money Check has nothing saved for this key, so there was nothing to delete.", said)
+        self.assertIn("Money Check has saved nothing for this key yet.", said)
+        self.assertIn('No account is called "Wolf Bank", so this was not answered.', said)
+        self.assertIn("Switching it off at SimpleFIN stops new reads, though what was read in the last 10 minutes can "
+                      "still be used, and the key still opens your saved choices until you delete them.", said)
+
+    def test_what_a_money_check_says_it_leaves_out(self):
+        left = section(self.call("check_my_money")[0], "WHAT THIS LEAVES OUT")
+        self.assertIn("- The SimpleFIN key, and every account number in this text, except any SimpleFIN wrote into what "
+                      "it says. An investment account's name in the data for the screens can still end in its last "
+                      "digits.", left)
+        self.assertTrue(any("This answer normally also carries the data for Money Check's screens, whether or not the "
+                            "chat shows them: as many recent transactions as fit, and those pass through Anthropic with "
+                            "the answer." in line for line in left))
+        left = section(self.call("check_my_money", {"balances": False})[0], "WHAT THIS LEAVES OUT")
+        self.assertIn("- The SimpleFIN key, and every account number, except any SimpleFIN wrote into what it says.",
+                      left, "no screens come without balances")
+        self.assertFalse(any("screens" in line for line in left))
+        left = section(self.call("daily_check")[0], "WHAT THIS LEAVES OUT")
+        self.assertIn("- The SimpleFIN key, account numbers and the bank's own wording of each transaction. An investment "
+                      "account's name, as SimpleFIN sends it, can still end in its last digits, and what SimpleFIN says "
+                      "is passed on as it wrote it.", left)
 
 
 class Computer(unittest.TestCase):

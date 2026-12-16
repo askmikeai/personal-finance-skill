@@ -1,5 +1,5 @@
 """The daily_check tool (finlib/connector.py): the computer's daily money check (finlib/brief.py, which the
-money-check skill reads) answered through the connector, with its verdict worked out by the skill's rules. Made-up
+money-check skill reads) answered through the connector, with its verdict worked out from the skill's list. Made-up
 bank only (tests/phone_bank.py)."""
 from __future__ import annotations
 
@@ -28,9 +28,12 @@ class DailyCheck(Case):
         self.assertFalse(wrong, text)
         at = [text.index(f"== {title}") for title in SECTIONS]
         self.assertEqual(at, sorted(at), "the verdict first, then the briefing in the computer's order")
-        self.assertEqual(section(text, "VERDICT (the money check's rules; lead the answer with it)")[0],
+        self.assertEqual(section(text, "VERDICT (lead the answer with it)")[0],
                          "Nothing needs you today.")
-        self.assertIn("Before the next paycheck (Tue, Dec 15, +$3,400.00): $143.12 is scheduled to come out", text)
+        self.assertIn("Before the next paycheck (Tue, Dec 15, +$3,400.00): $143.12 is scheduled to come out, which leaves "
+                      "$1,606.88, not counting pay that is not in the balances yet.", text)
+        self.assertIn("It usually runs about $65.47 a day; with it, and counting pay that is not in the balances yet, the "
+                      "accounts together would be at about $4,096.89 the day before payday.", text)
         self.assertIn("Wells Fargo Checking: $1,750.00", text)
         self.assertIn("of which $310.00 is cash", text)
         self.assertRegex(text, r"Last 14 days: \$[\d,.]+ a day")
@@ -52,7 +55,7 @@ class DailyCheck(Case):
         bank = self.with_charges([(1, -35.00, "OVERDRAFT FEE FOR ITEM REF 99881234")])
         text, wrong = self.call("daily_check", fetcher=bank)
         self.assertFalse(wrong, text)
-        verdict = section(text, "VERDICT (the money check's rules; lead the answer with it)")
+        verdict = section(text, "VERDICT (lead the answer with it)")
         self.assertEqual(verdict[0], "1 thing today:", text)
         self.assertTrue(verdict[1].startswith("- Fee or returned payment: "), verdict)
         self.assertIn("-$35.00", verdict[1])
@@ -76,7 +79,7 @@ class DailyCheck(Case):
         self.assertEqual(connector._button({"label": "Open NFCC", "url": "https://www.nfcc.org/"})["url"],
                          "https://www.nfcc.org/")
         self.assertEqual(connector._button({"label": "Open the calendar", "url": "#calendar"})["url"],
-                         "the screens under this answer")
+                         "the screens that come with a check_my_money answer, where the chat can show them")
         self.assertIsNone(connector._button({"label": "Open your prep sheet", "url": "/reports/x.md"}))
 
 
@@ -87,7 +90,7 @@ def health(**more) -> dict:
 
 
 class Verdict(unittest.TestCase):
-    """brief.verdict, by the money-check skill's rules."""
+    """brief.verdict, by the money-check skill's list of what needs the person today."""
     today = date(2026, 12, 1)
     now = datetime(2026, 12, 1, 9, 0)
 
@@ -98,7 +101,7 @@ class Verdict(unittest.TestCase):
         out = self.verdict(health(actions=[
             {"title": "A chore", "due": "2026-12-04", "group": "spending"},
             {"title": "Move money to checking", "due": "2026-12-09", "group": "now"}]))
-        self.assertEqual(out[1:], ["Nothing needs you today.", "Next: Move money to checking, by Wed, Dec 9."])
+        self.assertEqual(out[1:], ["Nothing needs you today.", "Next, by Wed, Dec 9: Move money to checking."])
 
     def test_a_todo_dated_today_or_tomorrow(self):
         out = self.verdict(health(actions=[{"title": "Pay the phone bill", "due": "2026-12-02", "group": "now"},

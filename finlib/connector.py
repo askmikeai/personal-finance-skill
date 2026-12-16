@@ -3,20 +3,28 @@
 Claude (free plan included) lets a person add one "custom connector": the address of a server that speaks MCP, and
 one fixed key that Claude stores and sends with every request. This is that server. The person's key is their
 SimpleFIN login. Claude keeps it; this server is handed it on each request, uses it to ask SimpleFIN for the
-accounts, and answers in plain text. It writes none of it down, and lets go of it within minutes (below).
+accounts, and answers in plain text. It writes no log of the key or of what the banks send, and holds the bank data
+only for a short while (below).
 
 What that means for whoever runs a copy of this server:
 - Every key, and what every bank sends, passes through it. People who use a copy have to trust whoever runs it.
-- It writes nothing to keep. No key, no bank data and no request is written to a log, a file or a database. So that
-  a follow-up question doesn't ask the banks again, what SimpleFIN sent for a key stays in this running copy's memory
-  for HOLD_SECONDS (_Hold): filed under a keyed scramble of the key, never written anywhere, gone when the copy stops.
-  While one request is being answered, what the banks sent is also in a working folder in the host's temporary
-  storage. The folder is removed before the answer goes out, and the key is never written there. If the host stops the server halfway
-  through a request, that folder stays until a request more than STALE seconds later clears it, or the host
-  recycles the machine.
-- It asks one address only: SimpleFIN's bridge (HOST below), over https. It does not follow a redirect from there,
-  to anywhere. A key cannot be sent anywhere else (_send).
-- It can only read. SimpleFIN offers nothing else, and this server has no tool that changes anything.
+- No key, no bank data and no request is written to a log. So that a follow-up question doesn't ask the banks
+  again, what SimpleFIN sent for a key is reused from this running copy's memory for HOLD_SECONDS (_Hold), filed
+  under a keyed scramble of the key. After that it is no longer used; it goes at the copy's next read, or when the
+  copy stops. While one request is being answered, what the banks sent is also in a working folder in the host's
+  temporary storage, on its disk. The folder is removed before the answer goes out, and the key is never written
+  there. If the host stops the server halfway through a request, that folder stays until a request more than STALE
+  seconds later clears it, or the host recycles the machine.
+- Where saving is set up, the choices a person asks it to remember are kept longer, locked with their key, in a
+  database (finlib/locked_box.py, BOX). They can hold a name or an amount from the accounts, with the day of the
+  latest save and of each subscription or to-do choice, and the days of the last two checks. The balances and the
+  list of transactions are never part of them.
+- It sends the key to one address only: SimpleFIN's bridge (HOST below), over https. It does not follow a redirect
+  from there, to anywhere. A key cannot be sent anywhere else (_send). Where saving is set up, it also asks the
+  database (locked_box), which gets a keyed scramble of the key and the locked record, never the key.
+- It can only read the banks: SimpleFIN offers nothing else. What it changes is the person's saved record, where
+  saving is set up: save_my_settings and save_from_screens save choices, forget_me deletes them, and check_my_money
+  and daily_check (unless peek) note the day of the check for someone who has saved something (_checked).
 - It holds itself back, so that a flood of requests here cannot become a flood at SimpleFIN: one tool call in a
   request, a limit on what one running copy asks SimpleFIN in a minute, and a pause when SimpleFIN turns logins
   away (_Gate). A host runs several copies at once and each counts for itself, so the host's own rate limit is
@@ -113,23 +121,22 @@ TOKEN_AS_KEY = ("What was saved with this connector is a SimpleFIN setup token, 
                 "Never ask the person to paste a token or key into this chat.")
 NOTHING_YET = ("The accounts were read, but there is nothing to summarize yet. Banks can take a day to send transactions "
                "after they are first connected at SimpleFIN.")
-BROKEN = "Something went wrong inside the Money Check connector. Nothing was changed. Try again in a minute."
+BROKEN = "Something went wrong inside the Money Check connector. Try again in a minute."
 ELSEWHERE = ("That would have asked an address that is not SimpleFIN's bridge, so nothing was sent. Tell whoever runs "
              "this connector.")
 MOVED = ("SimpleFIN answered that its bridge has moved to another address. This connector asks one address only and "
-         "does not follow it anywhere else, so nothing was read. Tell whoever runs this connector.")
-UNREACHED = "SimpleFIN could not be reached just now. Nothing was changed. Try again in a few minutes."
-BUSY = ("Money Check is being asked more than it will pass on to SimpleFIN right now, so nothing was sent. Try again in "
-        "a minute or two.")
-SLOW = ("SimpleFIN is answering too slowly right now, so the check was stopped. Nothing was changed. Try again in a "
-        "few minutes.")
+         "does not follow it anywhere else, so it stopped asking. Tell whoever runs this connector.")
+UNREACHED = "SimpleFIN could not be reached just now. Try again in a few minutes."
+BUSY = ("Money Check is being asked more than it will pass on to SimpleFIN right now, so it stopped asking. Try again "
+        "in a minute or two.")
+SLOW = "SimpleFIN is answering too slowly right now, so the check was stopped. Try again in a few minutes."
 ONE_AT_A_TIME = "One tool call in a request. Send this one again by itself."
 NOT_OUR_TOKEN = ("That setup token is for an address this page does not trade at, so it was sent nowhere and is still "
                  "unused. Copy a new setup token from SimpleFIN and paste the whole of it.")
 CUT_SHORT = "(The answer was cut short here: it was too long to send whole.)"
 INSTRUCTIONS = (
-    "Money Check reads the person's own bank and card accounts through SimpleFIN. It is read-only: it cannot move "
-    "money, cancel anything or sign in anywhere. Its tools: daily_check answers \"do I need to do anything today?\", "
+    "Money Check reads the person's own bank and card accounts through SimpleFIN. It is read-only at the banks: it "
+    "cannot move money, cancel anything or sign in anywhere. Its tools: daily_check answers \"do I need to do anything today?\", "
     "\"what's due\", \"how much can I spend\", \"am I going to overdraft\" and a morning money check; check_my_money "
     "gives the overview (accounts, a forecast, subscriptions, bills, fees and spending) for everything else, so start "
     "there when the question is not about today. "
@@ -147,7 +154,7 @@ INSTRUCTIONS = (
     "[\"spending\"] for questions about spending, so that moves between the person's own accounts are not counted. "
     "try_a_payment answers \"can I afford this\": it adds one payment to the forecast and says what changes. "
     "list_my_accounts lists the accounts without reading any transactions. "
-    "SimpleFIN allows about 24 requests a day. A read costs 3, and the connector keeps each read in its memory for up "
+    "SimpleFIN allows about 24 requests a day. A read costs 3, and the connector reuses each read from its memory for up "
     "to 10 minutes, so calls soon after one another usually cost nothing more; still, answer follow-up questions from "
     "what you already have where you can. Pass the same leave_out and kinds on every call in a conversation, or "
     "accounts the person left out come back. "
@@ -159,17 +166,19 @@ INSTRUCTIONS = (
     "in the connector's settings. "
     "When the person asks Money Check to remember something (leave an account out, an account's kind or nickname, "
     "a card's details, keep or cancel a subscription, a to-do done or put off, a payee's category, a monthly budget "
-    "limit), call save_my_settings. It keeps only those choices, locked with the person's own key, never balances or "
-    "payments, and every later call uses them by itself: what is saved need not be passed as leave_out, kinds or "
+    "limit), call save_my_settings. It stores those choices, locked with the person's own key (they can hold a name "
+    "or an amount, and it notes the days of the last two checks; never balances or the list of transactions), and "
+    "every later call uses them by itself: what is saved need not be passed as leave_out, kinds or "
     "cards again. A money check lists what is saved and what is new since the last check. forget_me deletes "
-    "everything kept, and only when the person asks for that. If save_my_settings says saving is not set up on this "
+    "everything saved, and only when the person asks for that. If save_my_settings says saving is not set up on this "
     "copy, choices are saved only by the dashboard on a computer. "
-    "Where the chat can show them, the person also sees the money check as screens under your answer: accounts, "
-    "cards, a bill calendar, budget, subscriptions and spending. Choices tapped there are saved the same way."
+    "Where the chat can show them, a check_my_money answer, unless asked for without balances, also comes with "
+    "screens the person sees under your answer: accounts, cards, a bill calendar, budget, subscriptions and spending. Keep-or-cancel, done-or-later, budget and category "
+    "choices tapped there are saved the same way."
 )
 
-READ_COST = ("A read costs 3 of SimpleFIN's roughly 24 requests a day. Each read is kept in memory for up to 10 "
-             "minutes, so a call to this or another Money Check tool soon after usually costs nothing more.")
+READ_COST = ("A read costs 3 of SimpleFIN's roughly 24 requests a day. Money Check reuses each read from its memory "
+             "for up to 10 minutes, so a call to this or another Money Check tool soon after usually costs nothing more.")
 LEAVE_OUT = {"type": "array", "items": {"type": "string"},
              "description": ("Accounts to leave out, by the names in the ACCOUNTS list of an earlier result. Pass the "
                              "same list on every call in a conversation.")}
@@ -178,8 +187,9 @@ KINDS_INPUT = {"type": "object", "additionalProperties": {"type": "string", "enu
                                "{account name: bank | credit | brokerage}. Pass the same on every call.")}
 PEOPLE_INPUT = {"type": "boolean",
                 "description": ("Include the names of people paid or paying through Zelle, Venmo, Cash App or Apple "
-                                "Cash. Default false: they are written as \"a person\". Someone paid another way, such "
-                                "as by check or PayPal, is named either way.")}
+                                "Cash. Default false: they are written as \"a person\", though a saved choice keeps the "
+                                "name it was saved under. Someone paid another way, such as by check or PayPal, is "
+                                "named either way.")}
 CARD_FIELDS = ("due_date", "minimum", "credit_limit", "apr", "autopay", "pay_from")
 AUTOPAY_WORDS = ("none", "minimum", "full balance")
 CARDS_INPUT = {
@@ -218,8 +228,10 @@ TOOLS = [
             "Read the person's bank, card and investment accounts through SimpleFIN (about the last 86 days) and "
             "return a plain-text summary: each account, a forecast (what is available to spend until payday, the "
             "lowest balance ahead and any day below $0), what is worth a second look, subscriptions and how to cancel "
-            "them, bills, fees and interest, and spending by month, category and payee. Read-only. Account numbers "
-            "are never included. " + READ_COST),
+            "them, bills, fees and interest, and spending by month, category and payee. Read-only at the banks; where "
+            "choices are saved it notes the day of this check. Account numbers are left out of the text, except any "
+            "SimpleFIN writes into what it says; an investment account's name can still end in its last digits in the "
+            "data for the screens. " + READ_COST),
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -302,14 +314,15 @@ TOOLS = [
         "name": "daily_check",
         "title": "Daily money check",
         "description": (
-            "Answer \"do I need to do anything today?\" the way the computer's daily money check does, from the same "
-            "code and sums: a VERDICT by its rules (a to-do dated today or tomorrow, a bank account going below $0 "
+            "Answer \"do I need to do anything today?\" from the same code and sums as the computer's daily money "
+            "check: a VERDICT by its list of what needs the person today (a to-do dated today or tomorrow, a bank "
+            "account going below $0 "
             "within three days, a card past due, a late fee, overdraft fee or returned payment, old bank data or a "
             "bank asking to sign in again), then each bank account with what comes out before the next paycheck and "
             "anything SHORT, available to spend by pay period, everyday spending against the 14 days before, budget "
             "limits, cards past due or over the limit, the to-do list, card charges in the next 7 days, and what is "
-            "new since the last check. Read-only: where choices are saved it notes the day of this check, unless peek, "
-            "so the next one knows what is new. " + READ_COST),
+            "new since the last check. Read-only at the banks; where choices are saved it notes the day of this check, "
+            "unless peek, so the next one knows what is new. " + READ_COST),
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -330,8 +343,8 @@ TOOLS = [
         "title": "List my accounts",
         "description": (
             "List the accounts the person has connected at SimpleFIN, with a guess at what kind each one is and its "
-            "balance. No transactions are read. Read-only. Costs 1 of SimpleFIN's roughly 24 requests a day, and "
-            "nothing within 10 minutes of another Money Check call."),
+            "balance. No transactions are read. Read-only. Costs 1 of SimpleFIN's roughly 24 requests a day, or "
+            "usually nothing within 10 minutes after another Money Check read."),
         "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
         "annotations": {"title": "List my accounts", **READ_ONLY},
     },
@@ -342,8 +355,12 @@ TOOLS = [
             "Remember the person's choices for every later Money Check call, locked with their own key: accounts to "
             "leave out or read again, an account's kind or nickname, a card's details, keep or cancel a subscription, "
             "a to-do done, put off or back on the list, a payee's category, a monthly budget limit. Name accounts, "
-            "cards, subscriptions, to-dos and payees exactly as Money Check writes them. It keeps only these "
-            "choices, never balances or payments. Use it when the person asks to remember, save or always do "
+            "cards, subscriptions, to-dos and payees exactly as Money Check writes them with people on; a name written "
+            "as \"a person\" is not found. Some subscriptions can't be saved by any name, such as one written with "
+            "its price after the name (\"Apple · $10.99\"); if a save of one is refused, tell the person so. It "
+            "stores these choices "
+            "(which can hold a name or an amount) and the dates that go with them, such as the last two checks, but "
+            "never the balances or the list of transactions. Use it when the person asks to remember, save or always do "
             "something; for this conversation only, pass leave_out, kinds or cards to the other tools instead. "
             "Answers with everything now saved. " + READ_COST),
         "inputSchema": {
@@ -385,8 +402,9 @@ TOOLS = [
     {
         "name": "forget_me",
         "title": "Forget my saved choices",
-        "description": ("Delete everything Money Check keeps for this key: the choices save_my_settings saved. Only "
-                        "when the person asks to delete them. Reads nothing from the banks."),
+        "description": ("Delete everything Money Check saved for this key: the saved choices, from save_my_settings "
+                        "or taps on the screens, and the days of the last checks. Only when the person asks to delete them. Reads nothing from the "
+                        "banks."),
         "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
         "annotations": {"title": "Forget my saved choices", "readOnlyHint": False, "destructiveHint": True,
                         "idempotentHint": True, "openWorldHint": False},
@@ -488,14 +506,16 @@ class _Gate:
 GATE = _Gate()
 _now = time.monotonic               # the clock, by a name of its own so that a test can move it
 
-HOLD_SECONDS = 600                      # how long one read of a person's banks is kept in memory for follow-ups
+HOLD_SECONDS = 600                      # how long one read of a person's banks is reused from memory for follow-ups
 HOLD_PEOPLE = 100                       # people whose reads are kept at once; the one least lately read goes first
 
 
 class _Hold:
-    """What SimpleFIN sent for a key, kept in this running copy's memory for HOLD_SECONDS from its first answer, so
-    that a follow-up question (find_payments, try_a_payment, another check) doesn't ask SimpleFIN again: it allows
-    about 24 requests a day. Nothing here is ever written anywhere, and all of it is gone when the copy stops.
+    """What SimpleFIN sent for a key, reused from this running copy's memory for HOLD_SECONDS from its first answer,
+    so that a follow-up question (find_payments, try_a_payment, another check) doesn't ask SimpleFIN again: it allows
+    about 24 requests a day. After that it is no longer used, and it is dropped at this copy's next get or put for
+    any key (_tidy), or when the copy stops. Nothing in this class is written anywhere; while a request is answered,
+    _reading also puts what was read in a working folder on disk.
 
     Each person's answers are filed under an HMAC-SHA256 of their key with a secret this copy makes when it starts and
     never keeps, so the key is not what they are filed under, and one key can never reach another's answers. A host
@@ -546,7 +566,8 @@ class _Hold:
 
 HOLD = _Hold()
 BOX = locked_box.from_env()             # saved choices (finlib/locked_box.py); None where saving is not set up
-NO_SAVING_PAGE = "Saving choices is not set up on this copy of Money Check, so it keeps nothing."
+NO_SAVING_PAGE = ("Saving choices is not set up on this copy of Money Check, so it has no saved choices to download or "
+                  "delete.")
 NO_SAVING = ("Saving choices is not set up on this copy of Money Check, so nothing was saved. On a computer, the "
              "dashboard saves them. For this conversation, pass leave_out, kinds or cards to the other tools.")
 _PATH = re.compile(r"/simplefin/[A-Za-z0-9._~/-]{1,300}")
@@ -729,7 +750,7 @@ def _named(names: dict[str, str], asked, what: str, also: dict[str, str] | None 
     for name, value in asked.items():
         found = by_name.get(plain(name))
         if not found:
-            raise Problem(f"No account is called \"{str(name)[:80]}\", so nothing was read. To {what}, use a name "
+            raise Problem(f"No account is called \"{str(name)[:80]}\", so this was not answered. To {what}, use a name "
                           "exactly as it is written here: " + "; ".join(sorted(names.values())) + ".")
         for ident in found:
             out[ident] = value
@@ -745,8 +766,9 @@ def _accounts_text(rows: list[dict], state: dict, names: dict[str, str], today: 
     was = {sf: old for old, sf in before.items()}
     left, kinds = set(connector_settings.left_out(saved)), connector_settings.kinds(saved)
     out = [f"MY ACCOUNTS AT SIMPLEFIN, read {look._day(today.isoformat())}",
-           "Read through SimpleFIN by the Money Check connector in the last 10 minutes. Account numbers are left out. "
-           "The connector can only read.",
+           "Read through SimpleFIN by the Money Check connector in the last 10 minutes. Account numbers are left out of "
+           "the account names; anything SimpleFIN says is passed on as it wrote it. The connector can only read the "
+           "accounts.",
            ai_summary.BANKS_WORDS, ""]
     for row in rows:
         name = names[row["sf"]]
@@ -785,7 +807,8 @@ def accounts(access: str, *, today: date | None = None, fetcher=None, until: flo
 
 
 SCREENS_NOTE = ("Banks don't send card due dates, minimums, limits, interest rates or autopay through SimpleFIN. Tell "
-                "Claude what they are and Money Check uses them, and remembers them when you ask it to.")
+                "Claude what they are and Money Check uses them, and, where saving is set up, remembers them when you ask "
+                "it to.")
 
 
 def _when(value, what: str) -> date:
@@ -1085,7 +1108,8 @@ def _saved(access: str) -> tuple[dict | None, str]:
     try:
         return BOX.read(access), ""
     except locked_box.Unavailable as exc:
-        return None, f"Saved choices could not be read just now, so this answer leaves them out: {exc}"
+        return None, (f"Saved choices could not be read just now, so this answer does not use them, and an account "
+                      f"saved as left out is in it like any other: {exc}")
 
 
 def _into(text: str, lines: list[str]) -> str:
@@ -1174,7 +1198,8 @@ def _button(link: dict) -> dict | None:
     if url.startswith(("https://", "tel:")):
         return link
     if url.startswith("#"):
-        return {"label": link.get("label") or "Open", "url": "the screens under this answer"}
+        return {"label": link.get("label") or "Open",
+                "url": "the screens that come with a check_my_money answer, where the chat can show them"}
     return None
 
 
@@ -1223,10 +1248,13 @@ def daily(access: str, *, leave_out=(), kinds: dict | None = None, cards=None, p
             lines += ["", "== SAVED CHOICES ==", f"- {trouble}"]
         elif BOX is not None:
             lines += ["", "Nothing is saved for this person, so \"new since the last check\" covers the last three "
-                      "days. Once anything is saved (save_my_settings), each check remembers its day."]
+                      "days. Once anything is saved (save_my_settings), each check remembers its day, unless it only peeks."]
         lines += ["", "== WHAT THIS LEAVES OUT ==",
-                  "- The SimpleFIN key, every account number and the bank's own wording of each transaction.",
-                  "- People paid or paying through Zelle, Venmo, Cash App or Apple Cash, unless people is on.",
+                  "- The SimpleFIN key, account numbers and the bank's own wording of each transaction. An investment "
+                  "account's name, as SimpleFIN sends it, can still end in its last digits, and what SimpleFIN says is "
+                  "passed on as it wrote it.",
+                  "- People paid or paying through Zelle, Venmo, Cash App or Apple Cash, unless people is on. A saved "
+                  "choice above keeps the name it was saved under.",
                   "- Card due dates, minimums, limits, rates and autopay that were not given (cards) or saved.",
                   "- Subscriptions, bills and spending by category: check_my_money. One payment: find_payments."]
     if not peek:
@@ -1353,9 +1381,21 @@ def what_if(access: str, *, amount_cents: int, on: date | None = None, account: 
 
 # ------------------------------------------------------------------ MCP: Claude's requests
 
-PROMISE_PAGE = "Money Check keeps only your choices, locked with your own key. It never keeps your balances or payments."
-PROMISE = ("Money Check keeps only these choices, locked with the person's own SimpleFIN key: never balances or "
-           "payments. forget_me deletes them. A new SimpleFIN key starts with nothing saved.")
+PROMISE_PAGE = ("Once you ask Money Check to remember something, it stores your choices (which can include a name or an "
+                "amount from your accounts), the day of your latest save and of each subscription or to-do choice, and "
+                "the days of your last two money checks, locked with your own key. Your balances and your list of "
+                "transactions are never part of your saved choices.")
+PROMISE = ("Money Check stores these choices, locked with the person's own SimpleFIN key, with the day of the latest "
+           "save and of each subscription or to-do choice, and the days of the last two money checks. A choice can hold "
+           "a name or an amount from the accounts; the balances and the list of transactions are never part of the "
+           "saved choices. forget_me deletes all of it. A new SimpleFIN key starts with nothing saved.")
+# What deleting the saved choices leaves: a read still held in memory (_Hold), dropped at that copy's next read once
+# its HOLD_SECONDS are up.
+HELD_STILL = ("Deleting does not reach a read of the banks still in the memory of the server copy that made it: it can "
+              "still answer until 10 minutes after it was made, and it goes at that copy's next read after that, or "
+              "when the copy stops.")
+HELD_STILL_PAGE = ("Deleting does not reach a read of your banks still in Money Check's memory: it can be used until 10 "
+                   "minutes after the read, and it goes at the server's next read after that, or when the server stops.")
 
 
 def _context(read: _Read, today: date) -> dict:
@@ -1404,7 +1444,7 @@ def remember(access: str, request: dict, *, today: date | None = None, fetcher=N
     try:
         saved = BOX.read(access) or connector_settings.empty()
     except locked_box.Unavailable as exc:
-        raise Problem(str(exc)) from None
+        raise Problem(f"{exc} Nothing was saved.") from None
     with _reading(access, leave_out=leave_out, kinds=kinds, cards=cards, today=today, fetcher=fetcher, until=until,
                   saved=saved) as read:
         ctx = _context(read, today)           # all of it in memory: it outlasts the working folder
@@ -1424,7 +1464,9 @@ def remember(access: str, request: dict, *, today: date | None = None, fetcher=N
         saved = BOX.read(access) or connector_settings.empty()
         said = change(saved)
         BOX.write(access, saved)
-    except (locked_box.Unavailable, ValueError) as exc:
+    except locked_box.Unavailable as exc:
+        raise Problem(f"{exc} It may not have been saved: a money check lists what is saved.") from None
+    except ValueError as exc:
         raise Problem(str(exc)) from None
     text = "\n".join(["SAVED by Money Check, locked with this key:", *(f"- {line}" for line in said), "",
                       "== EVERYTHING SAVED NOW ==", *(connector_settings.describe(saved, names, today, bank) or ["- Nothing."]),
@@ -1464,13 +1506,13 @@ def _screens_request(path, body) -> dict:
 def forget(access: str) -> str:
     """The forget_me tool."""
     if BOX is None:
-        return "Saving choices is not set up on this copy of Money Check, so it kept nothing for this key."
+        return "Saving choices is not set up on this copy of Money Check, so it saved nothing for this key."
     try:
         gone = BOX.forget(access)
     except locked_box.Unavailable as exc:
-        raise Problem(str(exc)) from None
-    return ("Everything Money Check kept for this key is deleted: its saved choices. It kept no balances or payments."
-            if gone else "Money Check kept nothing for this key, so there was nothing to delete.")
+        raise Problem(f"{exc} It may not have been deleted. Try again in a minute.") from None
+    return ("Everything Money Check saved for this key is deleted: its choices and the days of its last checks. "
+            f"{HELD_STILL}" if gone else "Money Check has nothing saved for this key, so there was nothing to delete.")
 
 
 def _answer(ident, result: dict) -> dict:
@@ -1757,23 +1799,27 @@ def _about(build: dict) -> str:
     commit = str(build.get("commit") or "")
     changed = commit.endswith(CHANGED)
     version = escape(commit.removesuffix(CHANGED)[:12])
+    saving = BOX is not None
     return ('<section class="card"><h2>Who you are trusting</h2>'
             f"<p>This connector is run by {runs}. Your key, and what your banks send, pass through it each time Claude "
-            "checks your money. "
-            + (f"{PROMISE_PAGE} What your banks send is never written to a disk, a database or a log. Your choices are "
-               "kept locked with your key, which is not kept, so they cannot be read without it. A choice left "
-               "unused for 13 months deletes itself. " if BOX is not None else
-               "This code writes none of it down: nothing goes to a disk, a database or a log. ")
-            + "So that a follow-up question doesn't ask your banks again, it keeps what they sent in its memory for up "
-            "to 10 minutes, then lets it go.</p>"
-            "<p>It can only read. It cannot move money, and the key works only at SimpleFIN. You can switch the key off "
-            "at SimpleFIN at any time.</p>"
+            "checks your money. While it answers, what your banks send sits in a temporary working folder on the "
+            "server, which is deleted before the answer goes out. If the server is stopped partway, the folder stays "
+            "until a later request or the host clears it. The code writes no log of your key or bank data. So that a "
+            "follow-up question doesn't ask your banks again, it reuses what they sent from its memory for up to 10 "
+            "minutes, then drops it at its next read or when its server stops.</p>"
+            + (f"<p>{PROMISE_PAGE} Money Check doesn't store your key, so your choices cannot be read without it. "
+               "They delete themselves 13 months after your last save or money check (a check that only peeks doesn't "
+               "count).</p>" if saving else "")
+            + "<p>It can only read your accounts. The key can't move money. Anyone who has it can read your accounts "
+            "through SimpleFIN" + (", and can see, change or delete your saved choices here" if saving else "")
+            + ". Switching it off at SimpleFIN stops new reads, though what was read in the last 10 minutes can still "
+            "be used" + (", and the key still opens your saved choices until you delete them" if saving else "")
+            + ".</p>"
             f'<p class="muted small">The code is public: <a href="{repo}" rel="noopener noreferrer">{repo}</a>'
             + (f" (version {version})" if commit and not changed else "") + ". "
             + (f"<b>This copy is not exactly that code:</b> it was built from version {version} with changes that are "
                "not public. " if changed else "")
-            + "You can run your own copy instead of this one. "
-            "Not affiliated with SimpleFIN, Anthropic or any bank.</p></section>")
+            + "Not affiliated with SimpleFIN, Anthropic or any bank.</p></section>")
 
 
 def _home(build: dict, notice: str = "", status: int = 200) -> tuple[int, dict, bytes]:
@@ -1781,7 +1827,7 @@ def _home(build: dict, notice: str = "", status: int = 200) -> tuple[int, dict, 
     return _page(
         f"<h1>{TITLE} for Claude</h1>"
         '<p class="muted">Let Claude read your bank and card accounts through SimpleFIN, so you can ask it what you are '
-        "paying for. Works on the free Claude plan. SimpleFIN costs $1.50 a month.</p>"
+        "paying for. Made for the free Claude plan. Not yet tried on a free account. SimpleFIN costs $1.50 a month.</p>"
         f"{warn}"
         '<section class="card"><h2>1. Get your key</h2>'
         "<p>At SimpleFIN, connect your banks, then create a new <b>setup token</b> and copy it. Paste it here. "
@@ -1790,8 +1836,9 @@ def _home(build: dict, notice: str = "", status: int = 200) -> tuple[int, dict, 
         '<label for="token">Setup token</label>'
         '<textarea id="token" name="token" required spellcheck="false" autocapitalize="off" autocorrect="off"></textarea>'
         '<button class="btn" type="submit">Get my key</button></form>'
-        '<p class="muted small">Keep this page open until the next one shows. If it fails after you tap, the token is '
-        "used up: turn that connection off at SimpleFIN and make a new token.</p>"
+        '<p class="muted small">Keep this page open until the next one shows. If it fails after you tap, the token may '
+        "be used up. Unless the message says it was not used, make a new token at SimpleFIN, and turn off any "
+        "connection the failed try made there.</p>"
         '<p class="muted small">Already traded your token somewhere else? Paste the SimpleFIN address or the key you '
         "were given then, in place of a token.</p></section>"
         '<section class="card"><h2>2. Give the key to Claude</h2><p class="muted">The next page shows how.</p></section>'
@@ -1808,10 +1855,10 @@ def _saved_box() -> str:
             '<label for="mykey">Your key</label>'
             '<input id="mykey" name="key" type="password" required spellcheck="false" autocapitalize="off" autocorrect="off">'
             '<button class="btn" type="submit">Download my saved choices</button>'
-            '<p><label><input type="checkbox" name="sure" value="yes"> Delete everything Money Check keeps for this key'
+            '<p><label><input type="checkbox" name="sure" value="yes"> Delete everything Money Check saved for this key'
             '</label> <button class="btn quiet" type="submit" formaction="/settings/forget">Delete</button></p></form>'
             '<p class="muted small">On a computer, <code>python3 fin.py settings-import FILE</code> puts the downloaded '
-            "file into the dashboard. Asking Claude to “forget my saved choices” deletes them too.</p></section>")
+            "choices into the dashboard; accounts left out and account kinds are only listed. Asking Claude to “forget my saved choices” deletes them too.</p></section>")
 
 
 def _settings(build: dict, body: bytes, action: str) -> tuple[int, dict, bytes]:
@@ -1832,13 +1879,14 @@ def _settings(build: dict, body: bytes, action: str) -> tuple[int, dict, bytes]:
             if (form.get("sure") or [""])[0] != "yes":
                 return _home(build, "Nothing was deleted. Tick the box first, then tap Delete.")
             gone = BOX.forget(access)
-            return _home(build, "Deleted everything Money Check kept for this key." if gone
-                         else "Money Check keeps nothing for this key, so there was nothing to delete.")
+            return _home(build, f"Deleted everything Money Check saved for this key. {HELD_STILL_PAGE}" if gone
+                         else "Money Check has nothing saved for this key, so there was nothing to delete.")
         saved = BOX.read(access)
     except locked_box.Unavailable as exc:
-        return _home(build, f"{exc} Try again in a minute.")
+        unsure = "It may not have been deleted. " if action == "forget" else ""
+        return _home(build, f"{exc} {unsure}Try again in a minute.")
     if not saved:
-        return _home(build, "Money Check keeps nothing for this key yet. Ask Claude to remember a choice first.")
+        return _home(build, "Money Check has saved nothing for this key yet. Ask Claude to remember a choice first.")
     out = json.dumps({"money_check_settings": 1, "made": date.today().isoformat(), "saved": saved}, indent=1,
                      sort_keys=True).encode("utf-8")
     return 200, {"Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store",
@@ -1945,7 +1993,9 @@ def _from_this_page(headers: dict) -> bool:
 
 def respond(method: str, path: str, headers: dict, body: bytes = b"", *, build: dict | None = None,
             today: date | None = None, fetcher=None, claimer=None) -> tuple[int, dict, bytes]:
-    """One HTTP request in, (status, headers, body) out. Nothing here writes a log or keeps anything afterwards.
+    """One HTTP request in, (status, headers, body) out. Nothing here writes a log. What outlasts a request: the last
+    read in HOLD (_Hold says for how long), the person's record in BOX where saving is set up, and GATE's request
+    times. A working folder stays only when the host stops a request partway (_sweep).
 
     headers: the request's, by lower-case name. build: {"repo", "commit", "runs", "address", "install"} for the
     setup page, all optional. fetcher and claimer stand in for SimpleFIN in tests."""

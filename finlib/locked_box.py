@@ -1,8 +1,9 @@
 """The locked box: where the Money Check connector keeps a person's saved choices, locked with their own key.
 
-What is kept is only what the person chose (finlib/connector.py, save_my_settings): which accounts to leave out and
-what each one is, nicknames, card details, keep or cancel, done or later, category fixes, budget limits and the day
-of the last check. Never a balance or a payment.
+What is kept is what the person chose (finlib/connector.py, save_my_settings): which accounts to leave out and what
+each one is, nicknames, card details, keep or cancel, done or later (a to-do marked done can hold a transfer's
+amount), category fixes and budget limits, with the day of the latest save and of each subscription or to-do choice,
+and the days of the last two checks. Never a balance or the list of transactions.
 
 Each person's record sits in a Redis database (Upstash, on Vercel's Marketplace) under a name and in a form that
 need both their SimpleFIN key and this server's secret:
@@ -12,7 +13,8 @@ need both their SimpleFIN key and this server's secret:
 - What it holds is encrypted with AES-256-GCM. The encryption key is derived from the person's key with HKDF-SHA256,
   the server's secret being the salt, so the record cannot be read without both. The record's name is bound in as
   associated data, so a record copied under another name does not open.
-- A record holds at most 64 KB and deletes itself when it has not been saved for 13 months.
+- A record holds at most 64 KB and deletes itself 13 months after it was last written: by a save, or by a money
+  check noting its day (connector._checked).
 
 What this does not protect against: whoever runs the server sees each key while it answers (as for every tool), so
 this guards against a leak of the database, not against a broken-into server. A new SimpleFIN key starts a new,
@@ -37,7 +39,7 @@ import urllib.parse
 import urllib.request
 
 MOST = 64 * 1024                      # bytes a record may hold, before encryption
-KEEP_SECONDS = 396 * 24 * 3600        # a record not saved for 13 months deletes itself
+KEEP_SECONDS = 396 * 24 * 3600        # a record not written for 13 months deletes itself (a save or a check's day)
 WAIT = 10                             # seconds to wait for the database
 VERSION = "v1"
 _INFO = b"money-check settings v1"    # what the derived key is for (HKDF info)
@@ -80,9 +82,9 @@ class Upstash:
             with self._open.open(req, timeout=WAIT) as res:
                 answer = json.loads(res.read(2 * MOST).decode("utf-8"))
         except (urllib.error.URLError, OSError, ValueError):
-            raise Unavailable("The database for saved choices did not answer. Nothing was saved or read.") from None
+            raise Unavailable("The database for saved choices did not answer.") from None
         if not isinstance(answer, dict) or "error" in answer:
-            raise Unavailable("The database for saved choices turned that away. Nothing was saved or read.")
+            raise Unavailable("The database for saved choices turned that away.")
         return answer.get("result")
 
     def get(self, name: str) -> str | None:

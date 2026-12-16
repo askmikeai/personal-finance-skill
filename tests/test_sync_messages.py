@@ -41,7 +41,8 @@ class SyncMessageAttribution(unittest.TestCase):
         message = "Example savings: EUR is not supported; this account was skipped."
         rendered = self.render([{"source": "app", "code": "account.currency", "msg": message}])
         self.assertEqual(rendered.count("WARNING: " + message), 1)
-        self.assertIn("Assessment incomplete: do not conclude that nothing needs attention from these estimates.", rendered)
+        self.assertIn("Assessment incomplete: because of the warnings above, these estimates can be off or miss "
+                      "something, and so can any verdict drawn from them.", rendered)
 
     def test_app_notice_already_in_data_quality_is_only_reported_once(self):
         message = "Example savings: EUR is not supported; this account was skipped."

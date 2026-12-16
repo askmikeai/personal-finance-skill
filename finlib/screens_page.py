@@ -23,9 +23,13 @@ from pathlib import Path
 
 DASHBOARD = Path(__file__).resolve().parents[1] / "dashboard"
 TITLE = "Money Check"
-FOOTER = ("Read from your banks through SimpleFIN by Money Check in the last 10 minutes, held only in its memory for "
-          "that long and never written anywhere: these screens come with this answer. A choice you tap here is saved "
-          "by Money Check, locked with your key, where the copy you use has saving set up.")
+FOOTER = ("Read from your banks through SimpleFIN by Money Check up to about 10 minutes before this answer, or before "
+          "your latest save here. Money Check reuses a read from its memory for up to 10 minutes, then drops it at its "
+          "next read or when its server stops. While it answers, it keeps a temporary copy on its server's disk, "
+          "deleted before the answer goes out. The data behind these screens came with this answer, or with your "
+          "latest save here, through your Claude chat. A keep-or-cancel, done-or-later, budget or category choice you "
+          "tap here is sent to Money Check to be saved, locked with your key, where the copy you use has saving set "
+          "up; a note says whether it was saved.")
 # The dashboard's dark colors, which it uses when the device is dark: in the chat they are used when Claude is dark.
 _DARK = re.compile(r'@media \(prefers-color-scheme: dark\) \{\s*:root:where\(:not\(\[data-theme="light"\]\)\) '
                    r'\.viz-root \{(?P<colors>[^{}]*)\}\s*\}')

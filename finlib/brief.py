@@ -126,7 +126,8 @@ def render(data: dict, sync: dict, new: list[dict], seen_at: str | None, today: 
     append_warnings(m.get("msg") for m in sync.get("messages") or []
                     if isinstance(m, dict) and m.get("source") == "app")
     if shown_warnings:
-        out.append("Assessment incomplete: do not conclude that nothing needs attention from these estimates.")
+        out.append("Assessment incomplete: because of the warnings above, these estimates can be off or miss "
+                   "something, and so can any verdict drawn from them.")
     if not sync.get("connected"):
         out.append("Bank sync is not connected, so nothing updates by itself.")
     else:
@@ -145,10 +146,12 @@ def render(data: dict, sync: dict, new: list[dict], seen_at: str | None, today: 
         left = b["left_before_payday_cents"]
         out.append(f"Before the next paycheck ({day(payday, today)}, {money(b.get('payday_cents') or 0, True)}): "
                    f"{money(b['out_before_payday_cents'])} is scheduled to come out, which "
-                   + (f"leaves {money(left)}." if left >= 0 else f"is {money(-left)} MORE than the accounts hold."))
+                   + (f"leaves {money(left)}" if left >= 0 else f"is {money(-left)} MORE than the accounts hold")
+                   + ", not counting pay that is not in the balances yet.")
         if b.get("everyday_per_day_cents") and b.get("expected_before_payday_cents") is not None:
             out.append(f"Everyday spending (debit card, Cash App, ATM) is not in the lists below. It usually runs about "
-                       f"{money(b['everyday_per_day_cents'])} a day; with it, the accounts together would be at about "
+                       f"{money(b['everyday_per_day_cents'])} a day; with it, and counting pay that is not in the "
+                       "balances yet, the accounts together would be at about "
                        f"{money(b['expected_before_payday_cents'])} the day before payday.")
     for a in b["accounts"]:
         out += ["", f"{label(a['id'], True)}: {money(a['balance_cents'])}"]
@@ -280,7 +283,7 @@ def render(data: dict, sync: dict, new: list[dict], seen_at: str | None, today: 
 
 
 def verdict(data: dict, sync: dict, new: list[dict], today: date, now: datetime) -> list[str]:
-    """The answer to "do I need to do anything today?", by the money-check skill's own rules: something needs the
+    """The answer to "do I need to do anything today?", by the money-check skill's list: something needs the
     person today when a to-do is dated today or tomorrow, a bank account would be SHORT within three days, a card is
     past due, a late fee, overdraft fee or returned payment is among what is new, or the bank data is old or a bank
     wants them to sign in again. Otherwise nothing does, and the next deadline is said."""
@@ -311,7 +314,7 @@ def verdict(data: dict, sync: dict, new: list[dict], today: date, now: datetime)
     for m in sync.get("messages") or []:
         if not (isinstance(m, dict) and m.get("source") == "app"):
             reasons.append(f"A bank connection needs you: {m.get('msg') if isinstance(m, dict) else m}")
-    out = ["== VERDICT (the money check's rules; lead the answer with it) =="]
+    out = ["== VERDICT (lead the answer with it) =="]
     if reasons:
         out.append(f"{len(reasons)} thing{'' if len(reasons) == 1 else 's'} today:")
         return out + [f"- {r.rstrip('.')}." for r in reasons]
@@ -319,5 +322,5 @@ def verdict(data: dict, sync: dict, new: list[dict], today: date, now: datetime)
     acts = h.get("actions") or []
     dated = sorted((a for a in acts if a.get("due") and a["group"] == "now"), key=lambda a: a["due"]) or \
         sorted((a for a in acts if a.get("due")), key=lambda a: a["due"])
-    out += [f"Next: {a['title']}, by {day(a['due'], today)}." for a in dated[:2]] or ["Next: no to-do has a date."]
+    out += [f"Next, by {day(a['due'], today)}: {a['title']}." for a in dated[:2]] or ["Next: no to-do has a date."]
     return out
