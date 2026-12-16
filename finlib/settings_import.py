@@ -3,8 +3,10 @@
 The file comes from Money Check's setup page ("Download my saved choices"). It names accounts by SimpleFIN's own ids,
 and config/simplefin_map.json says which of this computer's accounts each one is. Keep or cancel, to-dos done or put
 off, category fixes, budget limits, card details and nicknames are written where the dashboard keeps its own. A
-choice made here after the one in the file stays. Accounts left out and account kinds are only listed: this
-computer decides those in its own account matching. The file holds no balances or payments."""
+keep-or-cancel or to-do choice made here on a later day than the one in the file stays; the file's category fixes,
+budget limits, card details and nicknames are written over this computer's. Accounts left out and account kinds are only listed: this
+computer decides those in its own account matching. The file holds no balances and no list of transactions; a
+to-do marked done can hold a transfer's amount."""
 from __future__ import annotations
 
 import json

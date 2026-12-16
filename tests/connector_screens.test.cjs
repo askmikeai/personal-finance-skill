@@ -17,7 +17,7 @@ const playwright = require(process.env.FINANCE_PLAYWRIGHT_PATH || "playwright");
 const ENGINES = (process.env.FINANCE_SCREENS_ENGINES || "chromium,webkit").split(",").map((name) => name.trim()).filter(Boolean);
 const SHOTS = process.env.FINANCE_SCREENSHOTS || "";
 const PYTHON = process.env.FINANCE_TEST_PYTHON || (process.platform === "win32" ? "python" : "python3");
-const SAVED_ON_COMPUTER = "Choices are saved by the dashboard on your computer.";
+const SAVED_ON_COMPUTER = "Choices are saved by the dashboard on a computer.";
 
 // What Claude does around the page, cut down to what these tests need.
 const CHAT = `<!doctype html><html><head><meta charset="utf-8"><style>
@@ -317,7 +317,7 @@ async function savesThroughTheChat(browser, engine) {
 
   // turned away: nothing changes, and the note says what to tell Claude
   await netflix().locator("button", { hasText: /^Keep$/ }).click();
-  await view.locator("#chat-note:not([hidden])", { hasText: 'To save it, tell Claude: "Remember to keep Netflix."' }).waitFor();
+  await view.locator("#chat-note:not([hidden])", { hasText: 'If Money Check can save it, tell Claude: "Remember to keep Netflix."' }).waitFor();
   const first = await page.evaluate(() => window.calls[0]);
   const want = ANSWERS.saved_request;
   assert.equal(first.name, "save_from_screens");

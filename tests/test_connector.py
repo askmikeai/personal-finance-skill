@@ -269,10 +269,10 @@ class Reading(Case):
         self.assertIn("- Capital One Card (1): credit card", text, "the one that stays keeps the name it was listed under")
         self.assertNotIn("Capital One Card (2)", text)
 
-    def test_a_name_no_account_has_reads_nothing(self):
+    def test_a_name_no_account_has_is_not_answered(self):
         text, wrong = self.call("check_my_money", {"leave_out": ["Wolf Bank"]})
         self.assertTrue(wrong)
-        self.assertIn('No account is called "Wolf Bank", so nothing was read.', text)
+        self.assertIn('No account is called "Wolf Bank", so this was not answered.', text)
         self.assertIn("Apple Card; Bank of America Card; Capital One Card (1); Capital One Card (2); Fidelity Brokerage", text)
         self.assertEqual(len(self.asked), 1, "the accounts were listed, and no history was asked for")
         text, wrong = self.call("check_my_money", {"kinds": {"Nobody's": "bank"}})
@@ -1138,12 +1138,13 @@ class Fit(Case):
         # The program cannot tell these from a shop, so they are named, and the answer says that they are.
         self.assertIn("Jordan Lee", said)
         self.assertIn("Klein", said)
-        self.assertIn("The names of people paid or paying through Zelle, Venmo, Cash App or Apple Cash.", left)
+        self.assertIn("The names of people paid or paying through Zelle, Venmo, Cash App or Apple Cash, except in a "
+                      "saved choice listed above, which keeps the name it was saved under.", left)
         self.assertIn("Someone paid another way (a check, PayPal, a transfer at the bank) and a business that goes by a "
                       "person's name are still named.", left)
         self.assertNotIn("Single transactions", text, "single charges can be named, so it does not say they never are")
         self.assertIn("- The list of transactions. What is sent is the totals, the regular charges, and the few single "
-                      "charges named above.", left)
+                      "transactions named above.", left)
         self.assertRegex(said, r"Last charged [A-Z][a-z]{2} \d{1,2}, 20\d\d", "which is true: a last charge has its date")
 
     def test_a_card_balance_above_zero_is_not_called_a_debt(self):

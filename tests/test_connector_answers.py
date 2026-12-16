@@ -289,7 +289,8 @@ class Forecast(Case):
 
 
 class Kept(Case):
-    """One read is kept in memory for a few minutes, for its own key only, and never written anywhere."""
+    """One read is reused from memory for a few minutes, for its own key only, and leaves nothing on the disk once
+    the answer is out."""
 
     def setUp(self):
         super().setUp()

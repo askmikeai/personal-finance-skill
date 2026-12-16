@@ -6,8 +6,9 @@
    So this file answers /api/data with the data that came with the answer (finlib/connector.py, _pack). A choice
    tapped here (keep or cancel, done or later, a budget limit, a category) goes to Money Check through the chat
    (tools/call, save_from_screens), where the connector can save it: it keeps the person's choices locked with their
-   own key, and answers with the screens drawn again. Where it can't, or the chat won't pass the call on, a note says
-   what to tell Claude instead. This file keeps nothing itself.
+   own key, and answers with the screens drawn again. Where Money Check refuses it, or the chat won't pass the call
+   on, a note says what to tell Claude instead. Where the copy has no saving set up, nothing is sent and a note says
+   choices are saved on the computer. This file keeps nothing itself.
 
    Two things go the other way, both by MCP Apps' own messages: an "Ask Claude" button puts a ready question into the
    chat (ui/message), and which screen is open is passed to Claude for its next answer (ui/update-model-context). */
@@ -15,12 +16,14 @@
   "use strict";
   const PROTOCOL = "2026-01-26";
   const KEY = "askmikeai-money/screens";            // where in the answer's _meta the data rides
-  const SAVED_ON_COMPUTER = "Choices are saved by the dashboard on your computer. Here in the chat, these screens show your money and change nothing.";
+  const SAVED_ON_COMPUTER = "Choices are saved by the dashboard on a computer. Here in the chat, these screens show your money and change nothing.";
+  const NOT_FROM_CHAT = "Only the dashboard on a computer saves this choice, not the chat.";   // where other taps do save
   const CANNOT = {
     failed: "Money Check didn't finish this read, so there is nothing to draw. Its answer says why.",
-    none: "This answer came without screens. Its text has the same facts.",
-    old: "These screens need a newer phone or browser. The answer has the same facts.",
-    broken: "These screens could not be read. The answer has the same facts.",
+    none: "This answer came without screens. Its text is the whole answer.",
+    old: "These screens need a newer phone or browser. The answer's text sums up the same data.",
+    broken: "These screens could not be read. The answer's text sums up the same data.",
+    refused: "This chat would not start these screens. Claude still has the answer's text.",
     stopped: "The check was stopped before it finished.",
     alone: "This page shows a Money Check answer inside Claude. Opened by itself, it has nothing to show.",
   };
@@ -72,8 +75,8 @@
       try { body = JSON.parse((options && options.body) || "{}"); } catch (e) { /* an empty choice */ }
       return save(path, body);
     }
-    note(SAVED_ON_COMPUTER);
-    return reply({ ok: false, error: SAVED_ON_COMPUTER }, 200);
+    note(NOT_FROM_CHAT);
+    return reply({ ok: false, error: NOT_FROM_CHAT }, 200);
   };
 
   // ---------- a choice tapped here, saved by Money Check through the chat
@@ -110,7 +113,7 @@
     note(text);
     return reply({ ok: false, error: text }, 200);
   }
-  // What to say to Claude for the same choice, so it is saved anyway (save_my_settings).
+  // What to say to Claude for the same choice (save_my_settings), which saves it only where Money Check can.
   function tellClaude(path, body, data) {
     const plain = s => String(s || "").replace(/\s*·\s*\$[\d,.]+/, "").trim();
     let wish = "";
@@ -132,7 +135,7 @@
       const t = (data.transactions || []).find(x => x.merchant_key === body.merchant_key);
       wish = `count ${(t && t.merchant) || "that payee"} as ${body.category}`;
     }
-    return `To save it, tell Claude: "Remember to ${wish}."`;
+    return `If Money Check can save it, tell Claude: "Remember to ${wish}."`;
   }
 
   // ---------- a save says where saving happens, next to what was tapped
@@ -397,13 +400,13 @@
     }).then(result => {
       apply((result && result.hostContext) || {});
       tell("ui/notifications/initialized");
-    }).catch(() => deliver({ error: CANNOT.none }));
+    }).catch(() => deliver({ error: CANNOT.refused }));
   }
   // the page's parts are there once the document is read; app.js runs after this file and draws into them
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", start); else start();
   arrived.then(() => setTimeout(relayout, 0));
   // app.js asks here before it would open Settings, which saves to the computer
-  const onComputer = what => note(`${what} on the dashboard on your computer. In the chat, these screens show your money and change nothing.`);
+  const onComputer = what => note(`${what} on the dashboard on a computer, not in the chat.`);
 
   // ---------- a question for Claude, put into the chat by a button (ui/message). The chat may ask the person first,
   // or not take messages from a page at all: then the button says what to type instead, from then on.

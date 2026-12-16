@@ -15,7 +15,10 @@ person is shown the text before they copy it, and why the text says so itself wh
 Once pasted, the text belongs to the chat it was pasted into.
 
 The text also names a few single charges with their dates: a regular charge's last one, a new charge that looks like
-a subscription, and anything flagged as worth a second look. The list of transactions itself is never in it."""
+a subscription, and anything flagged as worth a second look. The list of transactions itself is never in it.
+
+The connector's screens are not this text: their data comes with the connector's answer, carries as many recent
+transactions as fit, and is cleaned separately (finlib/connector.py, _private)."""
 from __future__ import annotations
 
 import re
@@ -138,7 +141,7 @@ def text(found: dict, state: dict | None = None, *, balances: bool = False, peop
                "Read through SimpleFIN by the Money Check connector" + (f" ({repo})" if repo else "")
                + " in the last 10 minutes: one read is reused that long, so follow-up questions don't ask the banks "
                "again. "
-               + covers + "The connector can only read: it cannot sign in anywhere, move money or cancel anything.",
+               + covers + "The connector can only read the accounts: it cannot sign in anywhere, move money or cancel anything.",
                BANKS_WORDS, "", "== ACCOUNTS =="]
     else:
         out = [f"{TITLE}, made {looks._day(found['made'])}", ASK, "",
@@ -161,16 +164,23 @@ def text(found: dict, state: dict | None = None, *, balances: bool = False, peop
         out += ["", "== FORECAST =="] + list(forecast)
     out += looks.findings_lines(found, names)
     if by_tool:
-        left = ["The SimpleFIN key, and every account number."]
+        left = ["The SimpleFIN key, and every account number, except any SimpleFIN wrote into what it says."
+                if not balances else
+                "The SimpleFIN key, and every account number in this text, except any SimpleFIN wrote into what it "
+                "says. An investment account's name in the data for the screens can still end in its last digits."]
         if not balances:
             left.append("Balances. Call again with balances on if the person wants them.")
         if not people:
-            left.append("The names of people paid or paying through Zelle, Venmo, Cash App or Apple Cash. They are "
-                        "written as \"a person\". Someone paid another way (a check, PayPal, a transfer at the bank) "
+            left.append("The names of people paid or paying through Zelle, Venmo, Cash App or Apple Cash, except in "
+                        "a saved choice listed above, which keeps the name it was saved under. They are written as "
+                        "\"a person\". Someone paid another way (a check, PayPal, a transfer at the bank) "
                         "and a business that goes by a person's name are still named. Call again with people on only "
                         "if the person asks for the names.")
         left += ["The list of transactions. What is sent is the totals, the regular charges, and the few single "
-                 "charges named above. find_payments searches the transactions themselves.",
+                 "transactions named above. find_payments searches the transactions themselves."
+                 + (" This answer normally also carries the data for Money Check's screens, whether or not the chat "
+                    "shows them: as many recent transactions as fit, and those pass through Anthropic with the answer."
+                    if balances else ""),
                  ("Card due dates, minimums, credit limits, interest rates and autopay, except what the person gave "
                   "(cards). SimpleFIN does not send them." if cards else
                   "Card due dates, minimums, credit limits, interest rates and autopay. SimpleFIN does not send them: "

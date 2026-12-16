@@ -2,10 +2,12 @@
 (find_payments), what one more payment would do to the forecast (try_a_payment), and the forecast in a few lines for
 the money check's own answer.
 
-All of it works from report.build's data for one read, after the connector has taken out what it never passes on
-(connector._private): the bank's own wording of each transaction, account numbers and, unless the person asked for
-them, the names of people paid or paying through Zelle, Venmo, Cash App or Apple Cash. So nothing here can say more
-than the chat's screens already show."""
+find_payments and the money check's FORECAST and NEW SINCE lines work from report.build's data for one read, after
+the connector has taken out what it never passes on (connector._private): the bank's own wording of each transaction,
+an account's last digits written the way banks write them and, unless the person asked for them, the names of people
+paid or paying through Zelle, Venmo, Cash App or Apple Cash. try_a_payment works from report.build's data directly;
+its answer names only the bank account (by the name the read gave it) and the person's own label. So nothing here can
+say more than the chat's screens already show."""
 from __future__ import annotations
 
 import re

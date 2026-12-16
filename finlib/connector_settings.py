@@ -264,7 +264,8 @@ def change(saved: dict, request: dict, ctx: dict, today: date) -> list[str]:
         for key in keys:
             kept_key = portable_stream(key, ctx["sf_of"])
             if kept_key is None:
-                raise Refused("That subscription is on an account this read does not have.")
+                raise Refused("That subscription can't be saved: its account is not in this read, or Money Check "
+                              "tells it apart by its price.")
             if status == "review":
                 subs.pop(kept_key, None)
             else:
