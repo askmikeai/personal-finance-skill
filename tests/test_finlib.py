@@ -1157,6 +1157,31 @@ class MovedSubscriptions(unittest.TestCase):
         self.assertEqual((streams[0]["legacy_keys"], streams[1]["legacy_keys"]), (["ride-pass", "ride-pass|999"], []))
         self.assertEqual(statuses["ride-pass|account:card2"]["status"], "cancel")           # waste flags read it by the new key
 
+    def test_a_one_off_charge_on_another_card_does_not_drop_a_saved_choice(self):
+        # Issue #5, item 2, with its own example: a $12 monthly membership on card A, marked Cancel
+        # under the old merchant-wide key, and one earlier $12 charge on card B. The one-off on B
+        # must not make the saved choice ambiguous: the cancel reminder stays, and the membership
+        # does not go back to "decide on N subscriptions".
+        gym = lambda d, acct: self.txn(d, 1200, acct, "Gym Membership", "gym-membership")  # noqa: E731
+        txns = [gym(f"2026-{m:02d}-05", "carda") for m in range(6, 12)]
+        txns.append(gym("2026-02-05", "cardb"))
+        txns += self.shop("carda", "cardb")
+        streams = recurring.detect(txns)
+        mine = [s for s in streams if s["merchant_key"] == "gym-membership"]
+        self.assertEqual([s["key"] for s in mine], ["gym-membership|account:carda"])
+        statuses = {"gym-membership": {"status": "cancel", "note": "", "updated_at": "2026-11-01T10:00:00"}}
+        report.carry_saved(streams, statuses)
+        self.assertEqual(mine[0]["status"], "cancel")
+        for s in streams:
+            s["cancel"] = {}
+        h = {"bills": {"events": [], "shortfalls": []}, "cards": [], "waste": [],
+             "debt": {"total_cents": 0, "limits_cents": 0, "monthly_interest_cents": 0}}
+        accounts = {"carda": {"type": "credit", "name": "Card A"}, "cardb": {"type": "credit", "name": "Card B"}}
+        todo = actions.build(h, accounts, {}, {"accounts": {}}, streams, {}, date(2026, 12, 5))
+        ids = [a["id"] for a in todo]
+        self.assertIn("cancel:gym-membership|account:carda", ids)
+        self.assertNotIn("review:subscriptions", ids)
+
 
 
 class LateBills(unittest.TestCase):
