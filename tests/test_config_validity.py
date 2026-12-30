@@ -208,5 +208,35 @@ class ConfigurationValidity(unittest.TestCase):
         self.assertTrue(any("future" in warning for warning in warnings))
 
 
+class RulesFileCheck(unittest.TestCase):
+    """Issue #5, item 3: a rule whose category the dashboard does not know was skipped in silence,
+    so the charge fell back to everyday spending. The config check now says so."""
+
+    def test_a_rule_with_an_unknown_category_warns(self):
+        warnings = config.validate("rules.json", {"rules": [
+            {"match": "CITY UTILITIES", "category": "Water (Rental)"}]})
+        self.assertEqual(warnings, ["rules.json: rules[0].category \"Water (Rental)\" is not a category "
+                                    "the dashboard knows, so the rule is ignored."])
+
+    def test_a_rule_with_a_known_category_does_not_warn(self):
+        self.assertEqual(config.validate("rules.json", {"rules": [
+            {"match": "CITY UTILITIES", "category": "Utilities"},
+            {"match": "ZELLE TO JORDAN LEE", "name": "Rent (landlord)", "category": "Rent"}]}), [])
+
+    def test_the_loader_reports_the_same_warning(self):
+        from finlib.categorize import load_user_rules
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "rules.json"
+            path.write_text(json.dumps({"rules": [{"match": "CITY UTILITIES", "category": "Water (Rental)"},
+                                                  {"match": "CITY WATER DEPT", "category": "Utilities"}]}),
+                            encoding="utf-8")
+            warnings = []
+            rules = load_user_rules(path, warnings=warnings)
+            self.assertEqual(len(rules), 1)   # the unknown-category rule is still the only one skipped
+            self.assertEqual(warnings, ["rules.json: rules[0].category \"Water (Rental)\" is not a category "
+                                        "the dashboard knows, so the rule is ignored."])
+            self.assertEqual(load_user_rules(path), rules)   # no warnings list: same rules, as before
+
+
 if __name__ == "__main__":
     unittest.main()

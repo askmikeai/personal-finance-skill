@@ -68,9 +68,13 @@ class ConfigCompatibility(unittest.TestCase):
         self.assertEqual(status, 200, data)
         self.assertEqual(data["health"]["balances"]["accounts"], {"checking": 1200.50})
         warnings = data["health"]["data_quality"]["warnings"]
-        self.assertTrue(any("retirement.as_of" in text for text in warnings))
+        self.assertFalse(any("retirement.as_of" in text for text in warnings))
         self.assertFalse(any("_note" in text for text in warnings))
-        self.assertIn("retirement.as_of", self.briefing(data))
+        # retirement.as_of is a setting the dashboard does not use: a notice for Settings, not a data gap
+        notices = data["health"]["setting_notices"]
+        self.assertTrue(any("retirement.as_of" in text for text in notices))
+        self.assertFalse(any("_note" in text for text in notices))
+        self.assertNotIn("retirement.as_of", self.briefing(data))
         # Read-time filtering never rewrites the user's file.
         self.assertEqual(json.loads((self.cfg / "balances.json").read_text(encoding="utf-8")), balances)
 
@@ -99,14 +103,44 @@ class ConfigCompatibility(unittest.TestCase):
         self.assertEqual(budget.load_limits(self.cfg), {"Groceries": 10000})
         self.assertEqual(quadrants.load(self.cfg), {"synthetic-pay": "E"})
 
-    def test_unknown_fields_warn_without_becoming_numeric_inputs(self):
+    def test_unknown_fields_are_notices_not_data_gaps(self):
         self.write("profile.json", {"annual_gross_income": 10000, "custom_note": {"arbitrary": [1, "two"]}})
         self.write("budget.json", {"limits": {"Groceries": 100}, "custom_note": "example"})
         data = self.build()
         warnings = data["health"]["data_quality"]["warnings"]
-        self.assertTrue(any("profile.json: custom_note" in text for text in warnings))
-        self.assertTrue(any("budget.json: custom_note" in text for text in warnings))
-        self.assertEqual(data["health"]["data_quality"]["status"], "unknown")
+        self.assertFalse(any("custom_note" in text for text in warnings))
+        notices = data["health"]["setting_notices"]
+        self.assertTrue(any("profile.json: custom_note" in text for text in notices))
+        self.assertTrue(any("budget.json: custom_note" in text for text in notices))
+
+    def test_an_unused_card_field_alone_does_not_make_the_data_unknown(self):
+        # Issue #5, example 1: one extra field on one card ("annual_fee": 95) is not a gap in the
+        # figures, so on an otherwise complete setup the assessment stays ok and the notice
+        # is listed in Settings instead of at the top of every tab.
+        self.conn.executemany(
+            "INSERT INTO transactions(uid,account_id,date,description,merchant,merchant_key,amount_cents,category,kind) "
+            "VALUES(?,?,?,?,?,?,?,?,?)",
+            [(f"synthetic-history-{i}", "checking", (self.today - timedelta(days=i)).isoformat(),
+              "Synthetic groceries", "Groceries", "groceries", -100, "Groceries", "spend") for i in range(1, 215)])
+        (self.root / "inbox" / "Venmo").mkdir(parents=True)
+        importer.sync_accounts(self.conn, self.accounts, self.root / "inbox")
+        self.conn.commit()
+        self.write("cards.json", {"cards": [{"account_id": "card", "annual_fee": 95}]})
+        data = self.build()
+        self.assertEqual(data["health"]["data_quality"], {"status": "ok", "warnings": []})
+        self.assertEqual(data["health"]["setting_notices"],
+                         ["cards.json: cards[0].annual_fee is not used by the dashboard; check the setting name."])
+
+    def test_load_json_can_keep_notices_apart_from_warnings(self):
+        self.write("cards.json", {"cards": [{"account_id": "card", "annual_fee": 95}]})
+        warnings, notices = [], []
+        config.load_json(self.cfg / "cards.json", {}, warnings=warnings, notices=notices)
+        self.assertEqual(warnings, [])
+        self.assertEqual(notices, ["cards.json: cards[0].annual_fee is not used by the dashboard; "
+                                   "check the setting name."])
+        together = []
+        config.load_json(self.cfg / "cards.json", {}, warnings=together)
+        self.assertEqual(together, notices)   # a caller that does not ask keeps every message, as before
 
     def test_brief_deduplicates_config_financial_and_balance_warnings(self):
         self.write("balances.json", {"accounts": {}, "as_of": self.today.isoformat()})

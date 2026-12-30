@@ -295,12 +295,34 @@ class UserRule:
     account: str | None = None
 
 
-def load_user_rules(path: str | Path) -> list[UserRule]:
+def rule_warnings(rules, filename: str = "rules.json") -> list[str]:
+    """One line for each rule load_user_rules will ignore, in the config check's words (config.py)."""
+    out = []
+    if not isinstance(rules, list):
+        return out
+    for i, r in enumerate(rules):
+        if not isinstance(r, dict) or not r.get("match"):
+            out.append(f"{filename}: rules[{i}] has no \"match\" text, so the rule is ignored.")
+        elif r.get("category") not in CATEGORY_GROUPS:
+            category = r.get("category")
+            if isinstance(category, str):
+                out.append(f"{filename}: rules[{i}].category \"{category}\" is not a category the dashboard "
+                           "knows, so the rule is ignored.")
+            else:
+                out.append(f"{filename}: rules[{i}] has no category the dashboard knows, "
+                           "so the rule is ignored.")
+    return out
+
+
+def load_user_rules(path: str | Path, warnings: list[str] | None = None) -> list[UserRule]:
     p = Path(path)
     if not p.exists():
         return []
+    rows = json.loads(p.read_text()).get("rules", [])
+    if warnings is not None:
+        warnings.extend(rule_warnings(rows, p.name))
     rules = []
-    for r in json.loads(p.read_text()).get("rules", []):
+    for r in rows:
         if not r.get("match") or r.get("category") not in CATEGORY_GROUPS:
             continue
         try:

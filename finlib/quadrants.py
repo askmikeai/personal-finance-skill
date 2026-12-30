@@ -41,11 +41,12 @@ def suggest(description: str) -> str | None:
     return None
 
 
-def load(config_dir: Path | None, warnings: list[str] | None = None) -> dict[str, str]:
+def load(config_dir: Path | None, warnings: list[str] | None = None,
+         notices: list[str] | None = None) -> dict[str, str]:
     from .config import load_json
     if not config_dir:
         return {}
-    raw = load_json(Path(config_dir) / FILE, {}, warnings=warnings).get("sources") or {}
+    raw = load_json(Path(config_dir) / FILE, {}, warnings=warnings, notices=notices).get("sources") or {}
     return {str(k): v for k, v in raw.items() if v in CODES or v == NOT_INCOME}
 
 

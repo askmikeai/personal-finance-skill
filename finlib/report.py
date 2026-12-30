@@ -122,9 +122,10 @@ def build(conn, demo: bool = False, config_dir: Path | None = None, today: date 
     money_health = None
     if cfg and not demo:
         warnings = []
+        notices = []
 
         def settings(name, default):
-            return config.load_json(cfg / name, default, warnings=warnings)
+            return config.load_json(cfg / name, default, warnings=warnings, notices=notices)
 
         today = today or date.today()
         acct_rows = [dict(r) for r in conn.execute("SELECT id, name, institution, type FROM accounts")]
@@ -161,8 +162,8 @@ def build(conn, demo: bool = False, config_dir: Path | None = None, today: date 
         money_health["spend"] = budget.pay_periods(money_health["bills"], balances, accounts_by_id, money_health["projection"], today)
         money_health["budget"] = budget.monthly(txns, streams, money_health["cards"], accounts_by_id,
                                                 (money_health["income"].get("pay") or {}).get("per_month_cents", 0),
-                                                budget.load_limits(cfg, warnings=warnings), today)
-        money_health["quadrants"] = quadrants.build(txns, quadrants.load(cfg, warnings=warnings), today)
+                                                budget.load_limits(cfg, warnings=warnings, notices=notices), today)
+        money_health["quadrants"] = quadrants.build(txns, quadrants.load(cfg, warnings=warnings, notices=notices), today)
         first_name = str(profile.get("first_name") or "").strip()     # optional: without it nothing is addressed by name
         todo = actions.build(money_health, accounts_by_id, nick, balances, streams,
                              settings("subscriptions_seen.json", {}), today,
@@ -202,6 +203,9 @@ def build(conn, demo: bool = False, config_dir: Path | None = None, today: date 
         warnings += (money_health.get("projection") or {}).get("warnings", [])
         warnings = list(dict.fromkeys(warnings))
         money_health["data_quality"] = {"status": "unknown" if warnings else "ok", "warnings": warnings}
+        # settings the dashboard does not use: they change no figure, so they are not data gaps;
+        # Settings shows them, apart from the warnings above
+        money_health["setting_notices"] = list(dict.fromkeys(notices))
         if warnings and money_health["level"] == "ok":
             money_health["level"], money_health["headline"] = "warning", "Needs updated information"
         posted = balances.get("posted") or {}

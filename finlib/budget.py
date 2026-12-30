@@ -81,12 +81,13 @@ def pay_periods(bills: dict, balances: dict, accounts: dict[str, dict], projecti
 
 # ---------------------------------------------------------------- this month against your limits
 
-def load_limits(config_dir: Path | None, warnings: list[str] | None = None) -> dict[str, int]:
+def load_limits(config_dir: Path | None, warnings: list[str] | None = None,
+                notices: list[str] | None = None) -> dict[str, int]:
     """{category: cents a month}; a missing file means no limits, a damaged file is an error."""
     from .config import load_json
     if not config_dir:
         return {}
-    raw = load_json(Path(config_dir) / FILE, {}, warnings=warnings).get("limits") or {}
+    raw = load_json(Path(config_dir) / FILE, {}, warnings=warnings, notices=notices).get("limits") or {}
     return {str(k): round(float(v) * 100) for k, v in raw.items()
             if isinstance(v, (int, float)) and not isinstance(v, bool) and 0 <= v <= MAX_LIMIT}
 
