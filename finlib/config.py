@@ -24,7 +24,8 @@ def _without_notes(value):
     return value
 
 
-def load_json(path: Path, default, warnings: list[str] | None = None, *, preserve_notes: bool = False):
+def load_json(path: Path, default, warnings: list[str] | None = None, *, preserve_notes: bool = False,
+              notices: list[str] | None = None):
     path = Path(path)
     try:
         text = path.read_text(encoding="utf-8-sig")
@@ -37,9 +38,13 @@ def load_json(path: Path, default, warnings: list[str] | None = None, *, preserv
     except (json.JSONDecodeError, ValueError) as exc:
         location = f" at line {exc.lineno}, column {exc.colno}" if isinstance(exc, json.JSONDecodeError) else ""
         raise ConfigError(f"{path.name}: invalid JSON{location}; fix the file before continuing") from exc
-    messages = validate(path.name, value)
-    if warnings is not None:
-        warnings.extend(messages)
+    found = _check(path.name, value)
+    if notices is not None:
+        if warnings is not None:
+            warnings.extend(message for notice, message in found if not notice)
+        notices.extend(message for notice, message in found if notice)
+    elif warnings is not None:
+        warnings.extend(message for _notice, message in found)
     return value if preserve_notes else _without_notes(value)
 
 
@@ -71,12 +76,34 @@ def with_saved_notes(path: Path, value: dict) -> dict:
 
 
 def validate(filename: str, value) -> list[str]:
+    """Every problem found in a settings file, in the order found."""
+    return [message for _notice, message in _check(filename, value)]
+
+
+def validate_split(filename: str, value) -> tuple[list[str], list[str]]:
+    """(warnings, notices). A notice names a setting the dashboard does not use: it changes no figure,
+    so it is not a gap in the data. The dashboard shows notices in Settings, apart from the warnings
+    that make an assessment incomplete."""
+    found = _check(filename, value)
+    return ([message for notice, message in found if not notice],
+            [message for notice, message in found if notice])
+
+
+def _check(filename: str, value) -> list[tuple[bool, str]]:
+    """(is_notice, message) pairs, in the order found."""
     value = _without_notes(value)
-    warnings = []
+    found: list[tuple[bool, str]] = []
+
+    class _Warnings(list):
+        """warnings.append(...) below records a real warning in found, in order."""
+        def append(self, message):
+            found.append((False, message))
+
+    warnings = _Warnings()
 
     def known(row, fields, prefix=""):
         for key in sorted(row.keys() - set(fields)):
-            warnings.append(f"{filename}: {prefix}{key} is not used by the dashboard; check the setting name.")
+            found.append((True, f"{filename}: {prefix}{key} is not used by the dashboard; check the setting name."))
 
     def require(ok, field, expected):
         if not ok:
@@ -254,7 +281,14 @@ def validate(filename: str, value) -> list[str]:
                 warnings.append(f"{filename}: {field} needs a 'title' and a 'date' (YYYY-MM-DD), so it is left out.")
             if isinstance(row.get("link"), dict):
                 known(row["link"], ("label", "url"), field + ".link.")
-    return warnings
+    elif filename == "rules.json":
+        from .categorize import rule_warnings
+        known(value, ("rules",))
+        rows = value.get("rules", [])
+        require(isinstance(rows, list), "rules", "a list")
+        for message in rule_warnings(rows, filename):
+            warnings.append(message)
+    return found
 
 
 def remap_warnings(saved: dict[str, str], accounts: list[dict]) -> list[str]:

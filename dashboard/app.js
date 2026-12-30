@@ -430,12 +430,16 @@
   }
 
   function renderSettings() {
+    // Settings the dashboard does not use are listed here, not with the warnings: they change no figure.
+    const notices = (state.data.health || {}).setting_notices || [];
     $("settings-data-list").replaceChildren(
       el("li", { text: "Your transactions, balances and choices are files in this folder. Nothing is uploaded anywhere." }),
       el("li", { text: "The only internet connection is the bank sync through SimpleFIN, and only once you connect it. It can read; it can't move money." }),
       el("li", {}, "Statements you download yourself go in the ", code("inbox"), " folder; ", code("python3 fin.py import"), " loads them."),
       el("li", {}, "For a daily check without opening this page: ", code("python3 fin.py sync"), " then ", code("python3 fin.py brief"), "."),
-      el("li", {}, "Budget limits, income boxes and your own wording for to-do items are saved in the ", code("config"), " folder."));
+      el("li", {}, "Budget limits, income boxes and your own wording for to-do items are saved in the ", code("config"), " folder."),
+      ...(notices.length ? [el("li", {}, el("strong", { text: "Settings the dashboard does not use:" })),
+                            ...notices.map(text => el("li", { text }))] : []));
   }
 
   // ---------- budget tab: income sorted the Cashflow Quadrant way (E, S, B, I)
